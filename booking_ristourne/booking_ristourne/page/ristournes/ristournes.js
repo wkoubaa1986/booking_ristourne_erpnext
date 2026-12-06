@@ -20,14 +20,25 @@ const rs_dt = (v, d) => `${rs_n(v, d)} DT`;
 const rs_pc = (v) => `${Number(v || 0).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} %`;
 const rs_jour = (d) => (d ? frappe.datetime.str_to_user(String(d).slice(0, 10)) : "");
 
-/** Le calcul par tranches, le même que le serveur (chaque taux ne porte que sur sa tranche). */
-function rs_calcul(total, paliers) {
+const RS_TOUT = "Sur tout le montant", RS_TRANCHES = "Par tranches";
+const RS_REGLE = { [RS_TRANCHES]: "Chaque taux ne porte que sur les achats de sa tranche.",
+	[RS_TOUT]: "Le taux de la tranche atteinte porte sur tous les achats de l’année." };
+
+/** Le même calcul que le serveur. Par tranches : chaque taux sur sa tranche. Sur tout le montant : le taux de la
+ *  tranche atteinte sur tous les achats. */
+function rs_calcul(total, paliers, mode) {
 	total = Math.max(0, Number(total) || 0);
 	let ristourne = 0;
-	(paliers || []).forEach((p) => {
-		const haut = p.max == null ? total : Math.min(total, p.max);
-		if (haut > p.min) ristourne += (haut - p.min) * (Number(p.taux) || 0) / 100;
-	});
+	if (mode === RS_TOUT) {
+		let atteinte = null;
+		(paliers || []).forEach((p) => { if (p.min <= total) atteinte = p; });
+		ristourne = atteinte ? total * (Number(atteinte.taux) || 0) / 100 : 0;
+	} else {
+		(paliers || []).forEach((p) => {
+			const haut = p.max == null ? total : Math.min(total, p.max);
+			if (haut > p.min) ristourne += (haut - p.min) * (Number(p.taux) || 0) / 100;
+		});
+	}
 	return { ristourne, effectif: total ? ristourne / total * 100 : 0 };
 }
 
@@ -55,6 +66,8 @@ function rs_style() {
 		.rs-table th:first-child, .rs-table td:first-child { text-align: left; }
 		.rs-table td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--border-color, #f1f5f9); }
 		.rs-table tr.zero td { color: var(--text-muted); }
+		.rs-table tfoot tr.rs-total td { font-weight: 700; border-top: 2px solid var(--border-color, #cbd5e1); border-bottom: 0; background: var(--bg-light-gray, #f8fafc); }
+		.rs-accorde { font-size: 13px; margin-bottom: 6px; } .rs-mode { margin-bottom: 6px; }
 		.rs-table tr.clic { cursor: pointer; } .rs-table tr.detail td { background: var(--bg-light-gray, #f8fafc); text-align: left; font-size: 13px; }
 		.rs-simu { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-color, #e5e7eb); font-size: 13px; }
 		.rs-simu input, .rs-edit input { width: 96px; padding: 4px 6px; border: 1px solid var(--border-color, #d1d5db); border-radius: 6px; text-align: right; background: var(--control-bg, #fff); }
@@ -87,6 +100,8 @@ function rs_carte_bareme(b, e) {
 		<h4><span>${rs_e(b.nom)}${b.client ? ' <span class="rs-pastille orange">un seul client</span>' : ""}</span>
 			${e.peut_regler ? '<button type="button" class="btn btn-default btn-xs rs-modifier">Modifier</button>' : ""}</h4>
 		<div class="qui">${b.client ? "" : `${rs_n(b.clients)} client(s) dans ce groupe · `}${rs_n(b.acheteurs)} ont acheté en ${e.annee}, ${rs_n(b.gagnants)} gagnent une ristourne</div>
+		<div class="rs-accorde">Ristourne accordée en ${e.annee} : <b>${rs_dt(b.accorde, 3)}</b><span class="text-muted"> sur ${rs_dt(b.achats)} d’achats${b.achats ? ` (${rs_pc(b.accorde / b.achats * 100)})` : ""}</span></div>
+		<div class="rs-mode"><span class="rs-pastille ${b.mode === RS_TOUT ? "orange" : "gris"}">${b.mode === RS_TOUT ? "Taux sur tout le montant" : "Par tranches"}</span></div>
 		<div class="rs-corps">${rs_tableau_paliers(b.paliers)}</div>
 		<div class="rs-simu">Pour <input type="number" min="0" step="500" class="rs-montant" value="12000"> DT d’achats HT dans l’année :
 			<div class="rs-resultat" style="margin-top:6px"></div></div>
@@ -98,11 +113,11 @@ function rs_tableau_paliers(paliers) {
 		${paliers.map((p) => `<tr class="${p.taux ? "" : "zero"}"><td>${rs_tranche(p)}</td><td><b>${rs_pc(p.taux)}</b></td></tr>`).join("")}</tbody></table>`;
 }
 
-function rs_simuler($carte, paliers) {
+function rs_simuler($carte, paliers, mode) {
 	const total = Number($carte.find(".rs-montant").val()) || 0;
-	const c = rs_calcul(total, paliers);
+	const c = rs_calcul(total, paliers, mode);
 	$carte.find(".rs-resultat").html(`<b>${rs_dt(c.ristourne, 3)}</b> de ristourne, soit ${rs_pc(c.effectif)} du total.
-		<span class="text-muted">Chaque taux ne porte que sur sa tranche.</span>`);
+		<span class="text-muted">${RS_REGLE[mode === RS_TOUT ? RS_TOUT : RS_TRANCHES]}</span>`);
 }
 
 /** Les tranches en saisie : on ne tape que « jusqu’à » et le taux — la tranche suivante commence où finit la précédente. */
@@ -118,7 +133,14 @@ function rs_lire_edition($carte) {
 }
 
 function rs_editer($main, $carte, b) {
+	let mode = b.mode === RS_TOUT ? RS_TOUT : RS_TRANCHES;
+	$carte.data("mode", mode);
 	const dessiner = (paliers) => {
+		$carte.find(".rs-mode").html(`<label style="font-size:13px;font-weight:600;margin:4px 0">Calcul :
+			<select class="rs-choix-mode" style="margin-left:6px;padding:3px 6px;border-radius:6px;border:1px solid var(--border-color,#d1d5db)">
+				<option value="${RS_TRANCHES}" ${mode === RS_TRANCHES ? "selected" : ""}>Par tranches (chaque taux sur sa tranche)</option>
+				<option value="${RS_TOUT}" ${mode === RS_TOUT ? "selected" : ""}>Sur tout le montant (le taux atteint sur tous les achats)</option>
+			</select></label>`);
 		$carte.find(".rs-corps").html(`<table class="rs-table rs-edit"><thead><tr><th>De</th><th>Jusqu’à</th><th>Taux %</th><th></th></tr></thead><tbody>
 			${paliers.map((p, i) => `<tr><td>${rs_n(p.min)} DT</td>
 				<td>${i === paliers.length - 1 ? "et plus" : `<input type="number" class="max" min="0" step="500" value="${p.max}">`}</td>
@@ -128,7 +150,7 @@ function rs_editer($main, $carte, b) {
 			<div class="rs-actions"><button type="button" class="btn btn-default btn-xs rs-ajouter">+ Ajouter une tranche</button></div>
 			<div class="rs-actions"><button type="button" class="btn btn-primary btn-sm rs-enregistrer">Enregistrer</button>
 				<button type="button" class="btn btn-default btn-sm rs-annuler">Annuler</button></div>`);
-		rs_simuler($carte, paliers);
+		rs_simuler($carte, paliers, mode);
 	};
 	$carte.addClass("edition").find(".rs-modifier").hide();
 	dessiner(b.paliers.map((p) => Object.assign({}, p)));
@@ -136,7 +158,11 @@ function rs_editer($main, $carte, b) {
 		.on("input.rsed", ".rs-edit input", () => {
 			const p = rs_lire_edition($carte);
 			$carte.find(".rs-edit tbody tr").each((i, tr) => $(tr).find("td:first").text(`${rs_n(p[i].min)} DT`));
-			rs_simuler($carte, p);
+			rs_simuler($carte, p, mode);
+		})
+		.on("change.rsed", ".rs-choix-mode", (ev) => {
+			mode = $(ev.currentTarget).val(); $carte.data("mode", mode);
+			rs_simuler($carte, rs_lire_edition($carte), mode);
 		})
 		.on("click.rsed", ".rs-ajouter", () => {
 			const p = rs_lire_edition($carte), d = p[p.length - 1];
@@ -154,7 +180,7 @@ function rs_editer($main, $carte, b) {
 			const paliers = rs_lire_edition($carte);
 			frappe.confirm(`Changer le barème <b>${rs_e(b.nom)}</b> ?<br>Tout ce que ses clients ont gagné sur la période
 				(du ${rs_jour(b.de)} au ${rs_jour(b.a)}) sera recalculé avec ces tranches. L’ancien barème est gardé dans l’historique.`, () => {
-				frappe.call({ method: RS_API + ".enregistrer", type: "POST", args: { bareme: b.name, paliers: JSON.stringify(paliers) }, freeze: true })
+				frappe.call({ method: RS_API + ".enregistrer", type: "POST", args: { bareme: b.name, paliers: JSON.stringify(paliers), mode }, freeze: true })
 					.then((r) => {
 						frappe.show_alert({ message: (r.message || {}).change ? "Barème enregistré." : "Rien n’a changé.", indicator: "green" });
 						rs_charger($main);
@@ -167,23 +193,40 @@ function rs_nouveau($main, e) {
 	const d = new frappe.ui.Dialog({
 		title: `Ajouter un barème pour ${e.annee}`,
 		fields: [
-			{ fieldname: "pour", fieldtype: "Select", label: "Pour", options: "Un groupe de clients\nUn seul client", default: "Un groupe de clients", reqd: 1 },
-			{ fieldname: "groupe", fieldtype: "Link", options: "Customer Group", label: "Groupe", depends_on: "eval:doc.pour=='Un groupe de clients'",
-				description: e.groupes_sans_bareme.length ? `Sans barème en ${e.annee} : ${e.groupes_sans_bareme.join(", ")}` : "" },
+			{ fieldname: "pour", fieldtype: "Select", label: "Pour", options: "Un seul client\nUn groupe de clients", default: "Un seul client", reqd: 1 },
 			{ fieldname: "client", fieldtype: "Link", options: "Customer", label: "Client", depends_on: "eval:doc.pour=='Un seul client'",
 				description: "Son barème passe avant celui de son groupe." },
-			{ fieldtype: "HTML", options: '<p class="text-muted">Le barème est créé avec une seule tranche à 0 % : réglez ensuite ses tranches avec « Modifier ».</p>' },
+			{ fieldname: "groupe", fieldtype: "Link", options: "Customer Group", label: "Groupe", depends_on: "eval:doc.pour=='Un groupe de clients'",
+				description: e.groupes_sans_bareme.length ? `Sans barème en ${e.annee} : ${e.groupes_sans_bareme.join(", ")}` : "" },
+			{ fieldname: "mode", fieldtype: "Select", label: "Calcul", options: `${RS_TOUT}\n${RS_TRANCHES}`, default: RS_TOUT, reqd: 1,
+				description: "Sur tout le montant : dès le seuil atteint, le taux porte sur tous ses achats de l’année. Par tranches : seulement sur ce qui dépasse le seuil." },
+			{ fieldname: "seuil", fieldtype: "Float", label: "À partir de (DT d’achats HT dans l’année)", default: 0,
+				description: "0 = dès le premier dinar." },
+			{ fieldname: "taux", fieldtype: "Float", label: "Taux de ristourne (%)", reqd: 1 },
+			{ fieldtype: "HTML", fieldname: "exemple" },
 		],
 		primary_action_label: "Créer",
 		primary_action: (v) => {
 			const groupe = v.pour === "Un groupe de clients" ? v.groupe : null, client = v.pour === "Un seul client" ? v.client : null;
-			if (!groupe && !client) { frappe.msgprint("Choisissez un groupe ou un client."); return; }
+			if (!groupe && !client) { frappe.msgprint("Choisissez un client ou un groupe."); return; }
 			frappe.call({ method: RS_API + ".creer", type: "POST", freeze: true,
-				args: { annee: e.annee, groupe, client, paliers: JSON.stringify([{ min: 0, max: null, taux: 0 }]) } })
-				.then(() => { d.hide(); rs_charger($main); });
+				args: { annee: e.annee, groupe, client, mode: v.mode, paliers: JSON.stringify(paliers()) } })
+				.then(() => { d.hide(); frappe.show_alert({ message: "Barème créé. « Modifier » pour ajouter des tranches.", indicator: "green" }); rs_charger($main); });
 		},
 	});
+	const paliers = () => {
+		const seuil = Math.max(0, Number(d.get_value("seuil")) || 0), taux = Number(d.get_value("taux")) || 0;
+		return seuil > 0 ? [{ min: 0, max: seuil, taux: 0 }, { min: seuil, max: null, taux }] : [{ min: 0, max: null, taux }];
+	};
+	const exemple = () => {
+		const seuil = Math.max(0, Number(d.get_value("seuil")) || 0), mode = d.get_value("mode");
+		const montants = seuil > 0 ? [seuil * 0.8, seuil, seuil * 1.5] : [5000, 20000];
+		d.fields_dict.exemple.$wrapper.html(`<div class="text-muted" style="font-size:13px"><b>Ce que cela donne :</b><br>
+			${montants.map((m) => `${rs_dt(m)} d’achats → <b>${rs_dt(rs_calcul(m, paliers(), mode).ristourne, 3)}</b>`).join("<br>")}</div>`);
+	};
+	["seuil", "taux", "mode"].forEach((c) => { d.fields_dict[c].df.onchange = exemple; d.fields_dict[c].$input && d.fields_dict[c].$input.on("input", exemple); });
 	d.show();
+	exemple();
 }
 
 function rs_afficher($main, e) {
@@ -213,7 +256,8 @@ function rs_afficher($main, e) {
 		</div>
 
 		<div class="rs-bloc"><h3>Les barèmes de ${e.annee}</h3>
-			<div class="rs-sous">Un barème par groupe de clients. Le calcul se fait par tranches : chaque taux ne porte que sur les achats de sa tranche.</div>
+			<div class="rs-sous">Un barème par groupe de clients, ou pour un seul client (le sien passe avant celui de son groupe). Deux calculs possibles :
+				<b>par tranches</b> (chaque taux ne porte que sur les achats de sa tranche) ou <b>sur tout le montant</b> (le taux de la tranche atteinte porte sur tous les achats).</div>
 			${(e.baremes || []).length ? `<div class="rs-baremes">${e.baremes.map((b) => rs_carte_bareme(b, e)).join("")}</div>`
 				: `<div class="rs-vide">Aucun barème pour ${e.annee}.</div>`}
 			<div class="rs-actions" style="align-items:center">
@@ -226,7 +270,9 @@ function rs_afficher($main, e) {
 			<div class="rs-sous">${passee ? `Versé en cagnotte le 1er janvier ${suivante}.` : `À ce jour. Ce montant deviendra sa cagnotte le 1er janvier ${suivante}.`}</div>
 			${(e.gains || []).length ? `<table class="rs-table"><thead><tr><th>Client</th><th>Groupe</th><th>Achats HT</th><th>Tranche atteinte</th><th>Ristourne gagnée</th><th>Pour passer au taux suivant</th></tr></thead>
 				<tbody>${gagnants.map(ligne_gain).join("")}</tbody>
-				<tbody class="rs-autres-lignes" style="display:none">${autres.map(ligne_gain).join("")}</tbody></table>
+				<tbody class="rs-autres-lignes" style="display:none">${autres.map(ligne_gain).join("")}</tbody>
+				<tfoot><tr class="rs-total"><td>Total accordé en ${e.annee}</td><td>${rs_n(t.gagnants)} client(s)</td><td>${rs_dt(t.achats)}</td><td></td>
+					<td><b>${rs_dt(t.gagne, 3)}</b></td><td>${t.achats ? `${rs_pc(t.gagne / t.achats * 100)} des achats` : ""}</td></tr></tfoot></table>
 				${autres.length ? `<div class="rs-actions"><button type="button" class="btn btn-default btn-xs rs-voir-autres">Montrer aussi les ${rs_n(autres.length)} client(s) qui n’ont encore rien gagné</button></div>` : ""}`
 				: `<div class="rs-vide">Aucun achat de client à barème en ${e.annee}.</div>`}
 		</div>
@@ -239,14 +285,17 @@ function rs_afficher($main, e) {
 					<td>${c.reste > 0.0005 ? rs_dt(c.reste, 3) : '<span class="rs-pastille">tout utilisé</span>'}</td></tr>
 					<tr class="detail" data-detail="${i}" style="display:none"><td colspan="6">${c.utilisations.length
 						? c.utilisations.map((u) => `${rs_jour(u.date)} · <a href="/app/sales-order/${encodeURIComponent(u.commande || "")}">${rs_e(u.commande)}</a> · <b>${rs_dt(u.montant, 3)}</b>`).join("<br>")
-						: "Aucune remise prise sur cette cagnotte."}</td></tr>`).join("")}</tbody></table>`
+						: "Aucune remise prise sur cette cagnotte."}</td></tr>`).join("")}</tbody>
+				<tfoot><tr class="rs-total"><td>Total</td><td><b>${rs_dt(t.cagnottes, 3)}</b></td><td>${rs_dt(e.cagnottes.reduce((x, c) => x + c.libere, 0), 3)}</td>
+					<td>${rs_dt(t.utilise, 3)}</td><td>${rs_dt(t.disponible, 3)}</td><td>${rs_dt(t.reste, 3)}</td></tr></tfoot></table>`
 				: `<div class="rs-vide">Aucune cagnotte en ${e.annee}.${future ? ` Elles seront créées le 1er janvier ${e.annee}, à partir de ce que chacun a gagné en ${e.annee - 1}.` : ""}</div>`}
 		</div>`);
 
 	$main.find(".rs-bareme").each((_, el) => {
 		const $carte = $(el), b = (e.baremes || []).find((x) => x.name === $carte.data("bareme"));
-		rs_simuler($carte, b.paliers);
-		$carte.on("input", ".rs-montant", () => rs_simuler($carte, $carte.hasClass("edition") ? rs_lire_edition($carte) : b.paliers));
+		rs_simuler($carte, b.paliers, b.mode);
+		$carte.on("input", ".rs-montant", () => $carte.hasClass("edition")
+			? rs_simuler($carte, rs_lire_edition($carte), $carte.data("mode")) : rs_simuler($carte, b.paliers, b.mode));
 		$carte.on("click", ".rs-modifier", () => rs_editer($main, $carte, b));
 	});
 	$main.off(".rs")

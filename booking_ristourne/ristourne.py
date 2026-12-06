@@ -94,7 +94,41 @@ def aggregate_sales_by_month(delivery_notes, month_list):
 
     return monthly_sales, total_ht
 
-def calculate_cumulative_ristourne(total_ht, paliers):
+MODE_TRANCHES = "Par tranches"
+MODE_TOUT = "Sur tout le montant"
+
+
+def calcul_sur_tout_le_montant(total_ht, paliers):
+    """Le taux de la tranche ATTEINTE porte sur tous les achats (« 5 % sur tout dès 20 000 DT »). Même forme de
+    résultat que le calcul par tranches : la ligne de la tranche atteinte porte tout le montant, les autres zéro."""
+    total = max(0.0, float(total_ht or 0))
+    tries = sorted(paliers, key=lambda x: float(x["montant_ht_minimum"] or 0))
+    atteinte = None
+    for palier in tries:
+        if float(palier["montant_ht_minimum"] or 0) <= total:
+            atteinte = palier
+    ristourne_total = 0.0
+    palier_results = []
+    for palier in tries:
+        max_val = float(palier["montant_ht_maximum"]) if palier["montant_ht_maximum"] else float("inf")
+        percent = float(palier["pourcentage_de_réduction"] or 0)
+        applique = total if (palier is atteinte and total > 0) else 0
+        montant = applique * percent / 100
+        ristourne_total += montant
+        palier_results.append({
+            "palier_minimum": float(palier["montant_ht_minimum"] or 0),
+            "palier_maximum": max_val if max_val != float("inf") else None,
+            "pourcentage": percent,
+            "montant_applique_ht": applique,
+            "montant_ristourne": montant
+        })
+    return ristourne_total, palier_results
+
+
+def calculate_cumulative_ristourne(total_ht, paliers, mode=None):
+    """Par tranches (d'origine, et par défaut) ; ou sur tout le montant si le barème le dit (06/12/2026)."""
+    if mode == MODE_TOUT:
+        return calcul_sur_tout_le_montant(total_ht, paliers)
     ristourne_total = 0
     sorted_paliers = sorted(paliers, key=lambda x: float(x["montant_ht_minimum"] or 0))
     remaining = total_ht
@@ -179,7 +213,8 @@ def generate_ristourne_report(customer, on_date=None):
         fields=["montant_ht_minimum", "montant_ht_maximum", "pourcentage_de_réduction"]
     )
 
-    ristourne_amount, palier_results = calculate_cumulative_ristourne(total_ht, paliers)
+    mode = ristourne.get("mode_de_calcul") or MODE_TRANCHES
+    ristourne_amount, palier_results = calculate_cumulative_ristourne(total_ht, paliers, mode)
 
     return {
         "customer": customer,
@@ -188,6 +223,7 @@ def generate_ristourne_report(customer, on_date=None):
         "ristourne": ristourne_amount,
         "ristourne_name": ristourne.get("name"),
         "paliers": palier_results,
+        "mode": mode,
         "has_ristourne": True
     }
 
@@ -1487,7 +1523,7 @@ def _copy_paliers(src_ristourne_name: str, target_doc):
             "pourcentage_de_réduction": p.get("pourcentage_de_réduction"),
         })
 
-def _compute_prev_year_amount(customer: str, prev_year: int, paliers_from_report: list[dict]) -> tuple[float, list[dict]]:
+def _compute_prev_year_amount(customer: str, prev_year: int, paliers_from_report: list[dict], mode=None) -> tuple[float, list[dict]]:
     """Recalcule le montant de ristourne sur l'année N-1 en réutilisant ta logique."""
     y1, y2 = _y_bounds(prev_year)
     dn = get_delivery_notes_in_ristourne_period(customer, y1, y2)
@@ -1505,7 +1541,7 @@ def _compute_prev_year_amount(customer: str, prev_year: int, paliers_from_report
             "pourcentage_de_réduction": perc
         })
 
-    amount_prev, breakdown = calculate_cumulative_ristourne(total_ht_prev, normalized)
+    amount_prev, breakdown = calculate_cumulative_ristourne(total_ht_prev, normalized, mode)
     return amount_prev, breakdown
 
 def _normalize_customers_arg(customer: str | None) -> list[str] | None:
@@ -1704,7 +1740,7 @@ def _generer_ristournes_actives(
                     continue
 
                 # 2) Montant N-1
-                amount_prev, _ = _compute_prev_year_amount(cust, prev_year, paliers)
+                amount_prev, _ = _compute_prev_year_amount(cust, prev_year, paliers, report.get("mode"))
                 if not amount_prev or float(amount_prev) <= 0:
                     skipped += 1
                     details.append({"customer": cust, "action": "skip", "reason": "zero_amount"})

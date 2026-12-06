@@ -1196,6 +1196,7 @@ function loadDashboard(token) {
           <td>${r.ristourne.toFixed(2)}</td>
         </tr>`;
         html += `</table></div>`;
+        if (r.mode === 'Sur tout le montant') html += `<p style="color:#555;">Le taux du palier atteint s’applique à tous vos achats de la période.</p>`;
         document.getElementById('paliers_table').innerHTML = html;
       } else {
         document.getElementById('paliers_table').innerHTML =

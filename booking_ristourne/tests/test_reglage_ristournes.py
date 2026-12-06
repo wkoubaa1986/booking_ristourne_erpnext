@@ -73,6 +73,50 @@ class TestCalculParTranches(unittest.TestCase):
         self.assertEqual(montant, 500.0)
 
 
+class TestTauxSurToutLeMontant(unittest.TestCase):
+    """06/12/2026 : « un barème spécifique pour un client, par exemple 5 % sur tous ses achats HT de l'année s'il a
+    dépassé un montant » — un mode du barème ; le calcul par tranches reste celui par défaut."""
+    CLIENT = [{"min": 0.0, "max": 20000.0, "taux": 0.0}, {"min": 20000.0, "max": None, "taux": 5.0}]
+
+    def test_cinq_pour_cent_sur_tout_des_le_seuil(self):
+        self.assertEqual(G.calcul(19999, self.CLIENT, R.MODE_TOUT)["ristourne"], 0.0)
+        self.assertEqual(G.calcul(20000, self.CLIENT, R.MODE_TOUT)["ristourne"], 1000.0)
+        c = G.calcul(52182.734, self.CLIENT, R.MODE_TOUT)
+        self.assertEqual((c["ristourne"], c["taux_effectif"]), (2609.137, 5.0))
+        self.assertEqual(G.calcul(52182.734, self.CLIENT, R.MODE_TRANCHES)["ristourne"], 1609.137)      # seulement ce qui dépasse
+
+    def test_le_technicien_qui_lit_sept_et_demi_pour_cent(self):
+        self.assertEqual(G.calcul(12000, TECHNICIEN, R.MODE_TOUT)["ristourne"], 900.0)
+        self.assertEqual(G.calcul(12000, TECHNICIEN, R.MODE_TOUT)["manque"], 8000.0)
+
+    def test_par_defaut_rien_ne_change(self):
+        for mode in (None, "", "n'importe quoi", R.MODE_TRANCHES):
+            self.assertEqual(G.calcul(12000, TECHNICIEN, mode)["ristourne"], 500.0, mode)
+        self.assertEqual(R.calculate_cumulative_ristourne(12000, G._lignes(TECHNICIEN))[0], 500.0)
+
+    def test_le_detail_garde_la_meme_forme_pour_la_fiche_du_client(self):
+        montant, detail = R.calculate_cumulative_ristourne(30000, G._lignes(self.CLIENT), R.MODE_TOUT)
+        self.assertEqual(montant, 1500.0)
+        self.assertEqual([(d["palier_minimum"], d["palier_maximum"], d["pourcentage"], d["montant_applique_ht"], d["montant_ristourne"])
+                          for d in detail], [(0.0, 20000.0, 0.0, 0, 0.0), (20000.0, float(G.MAX_ENREGISTRE), 5.0, 30000.0, 1500.0)])
+        self.assertEqual(R.calculate_cumulative_ristourne(-10, G._lignes(self.CLIENT), R.MODE_TOUT)[0], 0.0)
+
+    def test_le_mode_suit_partout(self):
+        self.assertIn('calculate_cumulative_ristourne(total_ht, paliers, mode)', inspect.getsource(R.generate_ristourne_report))
+        self.assertIn('_compute_prev_year_amount(cust, prev_year, paliers, report.get("mode"))', inspect.getsource(R._generer_ristournes_actives))
+        self.assertIn("doc.mode_de_calcul = b[\"mode\"]", inspect.getsource(G.reconduire))
+        self.assertIn("mode", inspect.signature(G.enregistrer).parameters)
+        self.assertIn("mode", inspect.signature(G.creer).parameters)
+
+    def test_le_champ_du_bareme(self):
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fixtures", "doctype.json"), encoding="utf-8") as f:
+            bareme = [d for d in json.load(f) if d["name"] == "Ristourne"][0]
+        champ = [c for c in bareme["fields"] if c["fieldname"] == "mode_de_calcul"][0]
+        self.assertEqual(champ["options"].split("\n"), [R.MODE_TRANCHES, R.MODE_TOUT])
+        self.assertEqual(champ["default"], R.MODE_TRANCHES)
+        self.assertEqual([c["idx"] for c in bareme["fields"]], list(range(1, len(bareme["fields"]) + 1)))
+
+
 class TestTranches(unittest.TestCase):
     def test_lecture_des_lignes_enregistrees(self):
         lignes = [{"montant_ht_minimum": "3000", "montant_ht_maximum": "10000", "pourcentage_de_réduction": 5.0},
@@ -134,7 +178,7 @@ class TestGardes(unittest.TestCase):
         self.assertEqual({r["role"] for r in page["roles"]}, set(G.LECTURE))
         with open(os.path.join(dossier, "ristournes.js"), encoding="utf-8") as f:
             js = f.read()
-        for attendu in ('frappe.pages["ristournes"].on_page_load', "function rs_calcul(total, paliers)", ".rs-reconduire", "e.peut_regler"):
+        for attendu in ('frappe.pages["ristournes"].on_page_load', "function rs_calcul(total, paliers, mode)", "if (mode === RS_TOUT)", "rs-total", ".rs-reconduire", "e.peut_regler"):
             self.assertIn(attendu, js)
 
 

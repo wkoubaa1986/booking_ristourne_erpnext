@@ -5,7 +5,8 @@ Sa demande : « est-ce que tu peux me créer une UI pour paramétrer les ristour
 
 Rappel du fonctionnement (booking_ristourne.ristourne / sales_order) :
   - un BARÈME (« Ristourne ») par groupe de clients — ou par client — et par année : des tranches d'achats HT, un
-    taux par tranche. Le calcul est PAR TRANCHES, comme un impôt : chaque taux ne porte que sur sa tranche ;
+    taux par tranche. Le calcul est PAR TRANCHES, comme un impôt : chaque taux ne porte que sur sa tranche — ou,
+    si le barème le dit (« Sur tout le montant »), le taux de la tranche atteinte porte sur tous les achats ;
   - ce que le client achète pendant l'année N (bons de livraison validés, HT) lui fait GAGNER une ristourne ;
   - le 1er janvier N+1, ce montant devient sa CAGNOTTE (« Ristourne Active ») : libérée par douzièmes, utilisée en
     remise sur ses commandes (« Ristourne used »), perdue au 31 décembre.
@@ -89,10 +90,15 @@ def _lignes(paliers) -> list[dict]:
              "pourcentage_de_réduction": p["taux"]} for p in paliers]
 
 
-def calcul(total_ht, paliers) -> dict:
-    """Ce qu'un montant d'achats HT rapporte avec ces tranches — le calcul même de `ristourne.py`."""
+def mode_valide(mode) -> str:
+    return R.MODE_TOUT if mode == R.MODE_TOUT else R.MODE_TRANCHES
+
+
+def calcul(total_ht, paliers, mode=None) -> dict:
+    """Ce qu'un montant d'achats HT rapporte avec ces tranches — le calcul même de `ristourne.py`, par tranches ou
+    sur tout le montant selon le barème."""
     total = max(0.0, flt(total_ht))
-    montant, _detail = R.calculate_cumulative_ristourne(total, _lignes(paliers))
+    montant, _detail = R.calculate_cumulative_ristourne(total, _lignes(paliers), mode_valide(mode))
     tranche = next((p for p in paliers if total >= p["min"] and (p["max"] is None or total < p["max"])), None)
     suivante = None
     if tranche and tranche["max"] is not None:
@@ -116,7 +122,7 @@ def _baremes(annee: int) -> list[dict]:
     """Les barèmes validés qui couvrent l'année."""
     debut, fin = f"{annee}-01-01", f"{annee}-12-31"
     docs = frappe.get_all(BAREME, filters={"docstatus": 1, "valable_de": ["<=", fin], "valable_jusquà": [">=", debut]},
-                          fields=["name", "client", "group_client", "valable_de", "valable_jusquà", "modified", "modified_by"],
+                          fields=["name", "client", "group_client", "valable_de", "valable_jusquà", "modified", "mode_de_calcul"],
                           order_by="group_client, client")
     lignes = frappe.get_all(PALIER, filters={"parent": ["in", [d.name for d in docs] or [""]], "parenttype": BAREME},
                             fields=["parent", "montant_ht_minimum", "montant_ht_maximum", "pourcentage_de_réduction"],
@@ -126,6 +132,7 @@ def _baremes(annee: int) -> list[dict]:
         par_doc.setdefault(l.parent, []).append(l)
     return [{"name": d.name, "client": d.client or None, "groupe": d.group_client or None,
              "de": str(d.valable_de), "a": str(d.get("valable_jusquà")), "modifie_le": str(d.modified)[:10],
+             "mode": mode_valide(d.get("mode_de_calcul")),
              "paliers": lire_paliers(par_doc.get(d.name))} for d in docs]
 
 
@@ -175,7 +182,7 @@ def _gains(annee: int, baremes: list[dict]) -> list[dict]:
             continue
         b = par_client.get(c.name) or par_groupe.get(c.customer_group)
         lignes.append(dict({"client": c.name, "nom": c.customer_name, "groupe": c.customer_group, "bareme": b["name"],
-                            "propre": bool(par_client.get(c.name)), "achats": round(total, 3)}, **calcul(total, b["paliers"])))
+                            "propre": bool(par_client.get(c.name)), "achats": round(total, 3)}, **calcul(total, b["paliers"], b["mode"])))
     return sorted(lignes, key=lambda l: -l["achats"])
 
 
@@ -227,6 +234,8 @@ def etat(annee=None) -> dict:
         siens = [g for g in gains if g["bareme"] == b["name"]]
         b["acheteurs"] = len(siens)
         b["gagnants"] = sum(1 for g in siens if g["ristourne"] > 0)
+        b["achats"] = round(sum(g["achats"] for g in siens), 3)
+        b["accorde"] = round(sum(g["ristourne"] for g in siens), 3)          # le total que ce barème accorde sur l'année
     cagnottes = _cagnottes(annee, aujourdhui)
     avec_bareme = {b["groupe"] for b in baremes if b["groupe"] and not b["client"]}
     sans = [g.name for g in frappe.get_all("Customer Group", filters={"is_group": 0}, fields=["name", "default_price_list"])
@@ -258,7 +267,7 @@ def _resume(paliers) -> str:
 
 
 @frappe.whitelist(methods=["POST"])
-def enregistrer(bareme: str, paliers) -> dict:
+def enregistrer(bareme: str, paliers, mode: str | None = None) -> dict:
     """Change les tranches d'un barème. L'ancien est annulé et gardé (qui a changé quoi, et quand) ; le nouveau le
     remplace. ⚠️ Tout ce que les clients ont gagné sur la période est recalculé avec les nouvelles tranches."""
     _garde(ecrire=True)
@@ -267,7 +276,9 @@ def enregistrer(bareme: str, paliers) -> dict:
     if ancien.docstatus != 1:
         frappe.throw(_("Ce barème n'est plus en vigueur. Rechargez la page."))
     avant = lire_paliers([l.as_dict() for l in ancien.palier_ristourne])
-    if avant == nouveaux:
+    mode_avant = mode_valide(ancien.get("mode_de_calcul"))
+    mode = mode_valide(mode) if mode else mode_avant
+    if avant == nouveaux and mode == mode_avant:
         return {"name": ancien.name, "change": False}
     ancien.flags.ignore_permissions = True
     ancien.cancel()
@@ -277,16 +288,17 @@ def enregistrer(bareme: str, paliers) -> dict:
     doc.set("palier_ristourne", [])
     for ligne in _lignes(nouveaux):
         doc.append("palier_ristourne", ligne)
+    doc.mode_de_calcul = mode
     doc.flags.ignore_permissions = True
     doc.insert(ignore_permissions=True)
     doc.submit()
-    doc.add_comment("Info", "Tranches modifiées depuis la page Ristournes. Avant : {0}. Maintenant : {1}."
-                    .format(_resume(avant), _resume(nouveaux)))
+    doc.add_comment("Info", "Barème modifié depuis la page Ristournes. Avant : {0} ({1}). Maintenant : {2} ({3})."
+                    .format(_resume(avant), mode_avant.lower(), _resume(nouveaux), mode.lower()))
     return {"name": doc.name, "change": True}
 
 
 @frappe.whitelist(methods=["POST"])
-def creer(annee, paliers, groupe: str | None = None, client: str | None = None) -> dict:
+def creer(annee, paliers, groupe: str | None = None, client: str | None = None, mode: str | None = None) -> dict:
     """Un barème pour un groupe (ou un seul client) qui n'en a pas cette année-là."""
     _garde(ecrire=True)
     annee = cint(annee)
@@ -299,6 +311,7 @@ def creer(annee, paliers, groupe: str | None = None, client: str | None = None) 
     doc.client, doc.group_client = client, groupe
     doc.valable_de = f"{annee}-01-01"
     doc.set("valable_jusquà", f"{annee}-12-31")
+    doc.mode_de_calcul = mode_valide(mode)
     for ligne in _lignes(valider_paliers(paliers)):
         doc.append("palier_ristourne", ligne)
     doc.insert(ignore_permissions=True)
@@ -321,6 +334,7 @@ def reconduire(annee) -> dict:
         doc.client, doc.group_client = b["client"], b["groupe"]
         doc.valable_de = f"{annee + 1}-01-01"
         doc.set("valable_jusquà", f"{annee + 1}-12-31")
+        doc.mode_de_calcul = b["mode"]
         for ligne in _lignes(b["paliers"]):
             doc.append("palier_ristourne", ligne)
         doc.insert(ignore_permissions=True)
