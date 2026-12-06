@@ -150,7 +150,8 @@ function rs_editer($main, $carte, b) {
 			</tbody></table>
 			<div class="rs-actions"><button type="button" class="btn btn-default btn-xs rs-ajouter">+ Ajouter une tranche</button></div>
 			<div class="rs-actions"><button type="button" class="btn btn-primary btn-sm rs-enregistrer">Enregistrer</button>
-				<button type="button" class="btn btn-default btn-sm rs-annuler">Annuler</button></div>`);
+				<button type="button" class="btn btn-default btn-sm rs-annuler">Annuler</button>
+				<button type="button" class="btn btn-danger btn-sm rs-supprimer" style="margin-left:auto">🗑 Supprimer ce barème</button></div>`);
 		rs_simuler($carte, paliers, mode);
 	};
 	$carte.addClass("edition").find(".rs-modifier").hide();
@@ -177,6 +178,16 @@ function rs_editer($main, $carte, b) {
 			dessiner(p);
 		})
 		.on("click.rsed", ".rs-annuler", () => rs_charger($main))
+		.on("click.rsed", ".rs-supprimer", () => {
+			const perdu = b.accorde > 0 ? `<br>Il accorde aujourd’hui <b>${rs_dt(b.accorde, 3)}</b> à ${rs_n(b.gagnants)} client(s) : ce montant ne sera plus gagné.` : "";
+			const suite = b.client ? "Ce client suivra de nouveau le barème de son groupe, s’il y en a un."
+				: "Les clients de ce groupe ne gagneront plus de ristourne sur cette période, sauf ceux qui ont un barème à eux.";
+			frappe.confirm(`Supprimer le barème <b>${rs_e(b.nom)}</b> (du ${rs_jour(b.de)} au ${rs_jour(b.a)}) ?${perdu}<br>${suite}
+				<br>Les cagnottes déjà créées ne changent pas. Le barème supprimé reste dans l’historique.`, () => {
+				frappe.call({ method: RS_API + ".supprimer", type: "POST", args: { bareme: b.name }, freeze: true })
+					.then(() => { frappe.show_alert({ message: "Barème supprimé.", indicator: "green" }); rs_charger($main); });
+			});
+		})
 		.on("click.rsed", ".rs-enregistrer", () => {
 			const paliers = rs_lire_edition($carte);
 			frappe.confirm(`Changer le barème <b>${rs_e(b.nom)}</b> ?<br>Tout ce que ses clients ont gagné sur la période

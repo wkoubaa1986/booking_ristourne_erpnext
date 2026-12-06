@@ -161,15 +161,49 @@ class TestGardes(unittest.TestCase):
         with patch.object(frappe, "only_for", side_effect=frappe.PermissionError) as garde, \
                 patch.object(frappe, "get_doc", side_effect=AssertionError("rien n'est lu")), \
                 patch.object(frappe, "new_doc", side_effect=AssertionError("rien n'est créé")):
-            for appel in (lambda: G.enregistrer("X", "[]"), lambda: G.creer(2027, "[]", groupe="Technicien"), lambda: G.reconduire(2026)):
+            for appel in (lambda: G.enregistrer("X", "[]"), lambda: G.creer(2027, "[]", groupe="Technicien"), lambda: G.reconduire(2026),
+                          lambda: G.supprimer("X")):
                 with self.assertRaises(frappe.PermissionError):
                     appel()
-        self.assertEqual([a.args for a in garde.call_args_list], [(G.ECRITURE,)] * 3)
+        self.assertEqual([a.args for a in garde.call_args_list], [(G.ECRITURE,)] * 4)
 
     def test_les_ecritures_sont_des_post(self):
-        for f in (G.enregistrer, G.creer, G.reconduire):
+        for f in (G.enregistrer, G.creer, G.reconduire, G.supprimer):
             self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[f], ["POST"], f.__name__)
             self.assertNotIn(f, frappe.guest_methods)
+
+    def test_supprimer_annule_sans_effacer(self):
+        """« comment supprimer une ristourne d'un barème » (06/12/2026) : annulé, gardé, avec une trace."""
+        from unittest.mock import MagicMock
+        doc = MagicMock(docstatus=1, palier_ristourne=[]); doc.name = "B"; doc.get.return_value = "Par tranches"
+        with patch.object(frappe, "only_for"), patch.object(frappe, "get_doc", return_value=doc), \
+                patch.object(frappe, "delete_doc", side_effect=AssertionError("jamais effacé")):
+            self.assertEqual(G.supprimer("B"), {"name": "B", "supprime": True})
+        doc.cancel.assert_called_once_with()
+        self.assertIn("supprimé depuis la page Ristournes", doc.add_comment.call_args.args[1])
+
+    def test_supprimer_un_bareme_deja_retire(self):
+        from unittest.mock import MagicMock
+        doc = MagicMock(docstatus=2)
+        with patch.object(frappe, "only_for"), patch.object(frappe, "get_doc", return_value=doc), \
+                patch.object(frappe, "throw", side_effect=frappe.ValidationError):
+            with self.assertRaises(frappe.ValidationError):
+                G.supprimer("B")
+        doc.cancel.assert_not_called()
+
+    def test_recreer_apres_une_suppression(self):
+        """Le nom d'un barème vient du client et des dates : après une suppression, le nouveau part de l'annulé."""
+        with patch.object(frappe, "get_all", return_value=["TAURUS--2026-01-01-2026-12-31"]) as lus:
+            self.assertEqual(G._deja_supprime("TAURUS", None, "2026-01-01", "2026-12-31"), "TAURUS--2026-01-01-2026-12-31")
+        filtres = lus.call_args.kwargs["filters"]
+        self.assertIn(["docstatus", "=", 2], filtres)
+        self.assertIn(["client", "=", "TAURUS"], filtres)
+        with patch.object(frappe, "get_all", return_value=[]) as lus:
+            self.assertIsNone(G._deja_supprime(None, "Technicien", "2026-01-01", "2026-12-31"))
+        self.assertIn(["client", "is", "not set"], lus.call_args.kwargs["filters"])        # pas le barème d'un client du groupe
+        import inspect
+        for f in (G.creer, G.reconduire):
+            self.assertIn("doc.amended_from = _deja_supprime(", inspect.getsource(f))
 
     def test_la_page(self):
         dossier = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "booking_ristourne", "page", "ristournes")
@@ -193,6 +227,8 @@ class TestGardes(unittest.TestCase):
         # « pour Taurus comment ça se fait » : un client à barème propre qui n'a encore rien gagné n'est pas caché.
         self.assertIn("g.ristourne > 0 || g.propre", js)
         self.assertIn("montres.map(ligne_gain)", js)
+        for attendu in ("rs-supprimer", 'RS_API + ".supprimer"', "Le barème supprimé reste dans l’historique."):
+            self.assertIn(attendu, js)
         import inspect
         source = inspect.getsource(G._gains)
         self.assertIn("sum(base_net_total), sum(base_grand_total)", source)

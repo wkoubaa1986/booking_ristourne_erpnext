@@ -301,6 +301,33 @@ def enregistrer(bareme: str, paliers, mode: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
+def supprimer(bareme: str) -> dict:
+    """Retire un barème. Il est ANNULÉ, jamais effacé : on garde qui l'a retiré, quand, et ses tranches.
+    Ses clients retombent sur le barème de leur groupe s'il y en a un ; sinon ils ne gagnent plus rien sur la période.
+    Les cagnottes déjà créées (années passées) ne bougent pas."""
+    _garde(ecrire=True)
+    doc = frappe.get_doc(BAREME, bareme)
+    if doc.docstatus != 1:
+        frappe.throw(_("Ce barème n'est plus en vigueur. Rechargez la page."))
+    paliers = lire_paliers([l.as_dict() for l in doc.palier_ristourne])
+    doc.flags.ignore_permissions = True
+    doc.cancel()
+    doc.add_comment("Info", "Barème supprimé depuis la page Ristournes. Il était : {0} ({1})."
+                    .format(_resume(paliers), mode_valide(doc.get("mode_de_calcul")).lower()))
+    return {"name": doc.name, "supprime": True}
+
+
+def _deja_supprime(client, groupe, debut, fin) -> str | None:
+    """Le dernier barème ANNULÉ du même client (ou groupe) sur la même période. Le nom d'un barème vient de ces
+    quatre valeurs : pour en recréer un après une suppression, il faut partir de l'annulé (il prend alors « -1 »,
+    « -2 »…), sinon le nom est déjà pris."""
+    filtres = [["docstatus", "=", 2], ["valable_de", "=", debut], ["valable_jusquà", "=", fin]]
+    filtres += [["client", "=", client]] if client else [["group_client", "=", groupe], ["client", "is", "not set"]]
+    noms = frappe.get_all(BAREME, filters=filtres, order_by="creation desc", limit=1, pluck="name")
+    return noms[0] if noms else None
+
+
+@frappe.whitelist(methods=["POST"])
 def creer(annee, paliers, groupe: str | None = None, client: str | None = None, mode: str | None = None) -> dict:
     """Un barème pour un groupe (ou un seul client) qui n'en a pas cette année-là."""
     _garde(ecrire=True)
@@ -315,6 +342,7 @@ def creer(annee, paliers, groupe: str | None = None, client: str | None = None, 
     doc.valable_de = f"{annee}-01-01"
     doc.set("valable_jusquà", f"{annee}-12-31")
     doc.mode_de_calcul = mode_valide(mode)
+    doc.amended_from = _deja_supprime(client, None if client else groupe, doc.valable_de, f"{annee}-12-31")
     for ligne in _lignes(valider_paliers(paliers)):
         doc.append("palier_ristourne", ligne)
     doc.insert(ignore_permissions=True)
@@ -338,6 +366,7 @@ def reconduire(annee) -> dict:
         doc.valable_de = f"{annee + 1}-01-01"
         doc.set("valable_jusquà", f"{annee + 1}-12-31")
         doc.mode_de_calcul = b["mode"]
+        doc.amended_from = _deja_supprime(b["client"], None if b["client"] else b["groupe"], doc.valable_de, f"{annee + 1}-12-31")
         for ligne in _lignes(b["paliers"]):
             doc.append("palier_ristourne", ligne)
         doc.insert(ignore_permissions=True)
