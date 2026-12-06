@@ -1,0 +1,265 @@
+// Page « Ristournes » (06/12/2026) — booking_ristourne.reglage_ristournes.
+// Régler les barèmes par année, voir ce que chaque client gagne, les cagnottes données et ce qui en est utilisé.
+// Pas de gabarit .html : une apostrophe droite y casse la page, tout est construit ici.
+
+const RS_API = "booking_ristourne.reglage_ristournes";
+
+frappe.pages["ristournes"].on_page_load = function (wrapper) {
+	frappe.ui.make_app_page({ parent: wrapper, title: __("Ristournes"), single_column: true });
+	rs_style();
+	// AJOUTER, jamais .html() sur .layout-main-section : Frappe y range la barre des filtres.
+	const $main = $('<div class="rs-wrap">').appendTo($(wrapper).find(".layout-main-section"));
+	wrapper.page.set_secondary_action(__("Recharger"), () => rs_charger($main));
+	wrapper.page.add_inner_button(__("Clients B2B"), () => frappe.set_route("clients-b2b"));
+	rs_charger($main);
+};
+
+const rs_e = (s) => frappe.utils.escape_html(s == null ? "" : String(s));
+const rs_n = (v, d) => Number(v || 0).toLocaleString("fr-FR", { minimumFractionDigits: d || 0, maximumFractionDigits: d || 0 });
+const rs_dt = (v, d) => `${rs_n(v, d)} DT`;
+const rs_pc = (v) => `${Number(v || 0).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} %`;
+const rs_jour = (d) => (d ? frappe.datetime.str_to_user(String(d).slice(0, 10)) : "");
+
+/** Le calcul par tranches, le même que le serveur (chaque taux ne porte que sur sa tranche). */
+function rs_calcul(total, paliers) {
+	total = Math.max(0, Number(total) || 0);
+	let ristourne = 0;
+	(paliers || []).forEach((p) => {
+		const haut = p.max == null ? total : Math.min(total, p.max);
+		if (haut > p.min) ristourne += (haut - p.min) * (Number(p.taux) || 0) / 100;
+	});
+	return { ristourne, effectif: total ? ristourne / total * 100 : 0 };
+}
+
+function rs_style() {
+	if (document.getElementById("rs-style")) return;
+	$(`<style id="rs-style">
+		.rs-wrap { max-width: 1120px; margin: 0 auto; padding-bottom: 40px; }
+		.rs-intro { color: var(--text-muted); font-size: 13.5px; margin: 6px 0 10px; line-height: 1.5; }
+		.rs-annees { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
+		.rs-annee { border: 1px solid var(--border-color, #e5e7eb); background: var(--card-bg, #fff); border-radius: 999px; padding: 6px 16px; font-weight: 700; cursor: pointer; }
+		.rs-annee.on { background: #0f766e; border-color: #0f766e; color: #fff; }
+		.rs-alerte { background: #fef3c7; border: 1px solid #f59e0b; color: #78350f; border-radius: 12px; padding: 12px 14px; margin: 12px 0; font-size: 14px; display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+		.rs-tuiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 12px 0; }
+		.rs-tuile { background: var(--card-bg, #fff); border: 1px solid var(--border-color, #e5e7eb); border-radius: 12px; padding: 12px 14px; }
+		.rs-tuile .t { font-size: 12.5px; color: var(--text-muted); } .rs-tuile .v { font-size: 21px; font-weight: 800; line-height: 1.25; } .rs-tuile .s { font-size: 12px; color: var(--text-muted); }
+		.rs-bloc { background: var(--card-bg, #fff); border: 1px solid var(--border-color, #e5e7eb); border-radius: 12px; padding: 16px 18px; margin: 14px 0; }
+		.rs-bloc h3 { font-size: 16px; font-weight: 700; margin: 0 0 4px; }
+		.rs-sous { color: var(--text-muted); font-size: 13px; margin-bottom: 12px; }
+		.rs-baremes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+		.rs-bareme { border: 1px solid var(--border-color, #e5e7eb); border-radius: 10px; padding: 12px; }
+		.rs-bareme h4 { font-size: 15px; font-weight: 700; margin: 0 0 2px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+		.rs-bareme .qui { font-size: 12.5px; color: var(--text-muted); margin-bottom: 8px; }
+		.rs-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+		.rs-table th { text-align: right; font-weight: 600; color: var(--text-muted); padding: 6px 8px; border-bottom: 1px solid var(--border-color, #e5e7eb); }
+		.rs-table th:first-child, .rs-table td:first-child { text-align: left; }
+		.rs-table td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--border-color, #f1f5f9); }
+		.rs-table tr.zero td { color: var(--text-muted); }
+		.rs-table tr.clic { cursor: pointer; } .rs-table tr.detail td { background: var(--bg-light-gray, #f8fafc); text-align: left; font-size: 13px; }
+		.rs-simu { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-color, #e5e7eb); font-size: 13px; }
+		.rs-simu input, .rs-edit input { width: 96px; padding: 4px 6px; border: 1px solid var(--border-color, #d1d5db); border-radius: 6px; text-align: right; background: var(--control-bg, #fff); }
+		.rs-simu b { font-size: 14px; }
+		.rs-edit td { padding: 4px 6px; } .rs-edit input.taux { width: 62px; }
+		.rs-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+		.rs-pastille { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #dcfce7; color: #14532d; }
+		.rs-pastille.gris { background: #f1f5f9; color: #475569; } .rs-pastille.orange { background: #ffedd5; color: #7c2d12; }
+		.rs-vide { color: var(--text-muted); font-size: 13.5px; padding: 6px 0; }
+		@media (max-width: 900px) { .rs-tuiles { grid-template-columns: repeat(2, 1fr); } .rs-baremes { grid-template-columns: 1fr; } }
+	</style>`).appendTo(document.head);
+}
+
+function rs_charger($main, annee) {
+	annee = annee || $main.data("annee") || null;
+	if (!$main.data("charge")) $main.html('<div class="rs-vide">Chargement…</div>');
+	frappe.call({ method: RS_API + ".etat", args: { annee } }).then((r) => {
+		const e = r.message || {};
+		$main.data("charge", 1).data("annee", e.annee).data("etat", e);
+		rs_afficher($main, e);
+	});
+}
+
+function rs_tranche(p) {
+	return p.max == null ? `Au-delà de ${rs_n(p.min)} DT` : `De ${rs_n(p.min)} à ${rs_n(p.max)} DT`;
+}
+
+function rs_carte_bareme(b, e) {
+	return `<div class="rs-bareme" data-bareme="${rs_e(b.name)}">
+		<h4><span>${rs_e(b.nom)}${b.client ? ' <span class="rs-pastille orange">un seul client</span>' : ""}</span>
+			${e.peut_regler ? '<button type="button" class="btn btn-default btn-xs rs-modifier">Modifier</button>' : ""}</h4>
+		<div class="qui">${b.client ? "" : `${rs_n(b.clients)} client(s) dans ce groupe · `}${rs_n(b.acheteurs)} ont acheté en ${e.annee}, ${rs_n(b.gagnants)} gagnent une ristourne</div>
+		<div class="rs-corps">${rs_tableau_paliers(b.paliers)}</div>
+		<div class="rs-simu">Pour <input type="number" min="0" step="500" class="rs-montant" value="12000"> DT d’achats HT dans l’année :
+			<div class="rs-resultat" style="margin-top:6px"></div></div>
+	</div>`;
+}
+
+function rs_tableau_paliers(paliers) {
+	return `<table class="rs-table"><thead><tr><th>Tranche d’achats HT</th><th>Taux</th></tr></thead><tbody>
+		${paliers.map((p) => `<tr class="${p.taux ? "" : "zero"}"><td>${rs_tranche(p)}</td><td><b>${rs_pc(p.taux)}</b></td></tr>`).join("")}</tbody></table>`;
+}
+
+function rs_simuler($carte, paliers) {
+	const total = Number($carte.find(".rs-montant").val()) || 0;
+	const c = rs_calcul(total, paliers);
+	$carte.find(".rs-resultat").html(`<b>${rs_dt(c.ristourne, 3)}</b> de ristourne, soit ${rs_pc(c.effectif)} du total.
+		<span class="text-muted">Chaque taux ne porte que sur sa tranche.</span>`);
+}
+
+/** Les tranches en saisie : on ne tape que « jusqu’à » et le taux — la tranche suivante commence où finit la précédente. */
+function rs_lire_edition($carte) {
+	const paliers = []; let min = 0;
+	$carte.find(".rs-edit tbody tr").each((i, tr) => {
+		const $tr = $(tr), dernier = $tr.is(":last-child");
+		const max = dernier ? null : Number($tr.find(".max").val());
+		paliers.push({ min, max, taux: Number($tr.find(".taux").val()) || 0 });
+		min = max;
+	});
+	return paliers;
+}
+
+function rs_editer($main, $carte, b) {
+	const dessiner = (paliers) => {
+		$carte.find(".rs-corps").html(`<table class="rs-table rs-edit"><thead><tr><th>De</th><th>Jusqu’à</th><th>Taux %</th><th></th></tr></thead><tbody>
+			${paliers.map((p, i) => `<tr><td>${rs_n(p.min)} DT</td>
+				<td>${i === paliers.length - 1 ? "et plus" : `<input type="number" class="max" min="0" step="500" value="${p.max}">`}</td>
+				<td><input type="number" class="taux" min="0" max="100" step="0.5" value="${p.taux}"></td>
+				<td>${paliers.length > 1 ? `<button type="button" class="btn btn-default btn-xs rs-oter" data-i="${i}" title="Retirer cette tranche">✕</button>` : ""}</td></tr>`).join("")}
+			</tbody></table>
+			<div class="rs-actions"><button type="button" class="btn btn-default btn-xs rs-ajouter">+ Ajouter une tranche</button></div>
+			<div class="rs-actions"><button type="button" class="btn btn-primary btn-sm rs-enregistrer">Enregistrer</button>
+				<button type="button" class="btn btn-default btn-sm rs-annuler">Annuler</button></div>`);
+		rs_simuler($carte, paliers);
+	};
+	$carte.addClass("edition").find(".rs-modifier").hide();
+	dessiner(b.paliers.map((p) => Object.assign({}, p)));
+	$carte.off(".rsed")
+		.on("input.rsed", ".rs-edit input", () => {
+			const p = rs_lire_edition($carte);
+			$carte.find(".rs-edit tbody tr").each((i, tr) => $(tr).find("td:first").text(`${rs_n(p[i].min)} DT`));
+			rs_simuler($carte, p);
+		})
+		.on("click.rsed", ".rs-ajouter", () => {
+			const p = rs_lire_edition($carte), d = p[p.length - 1];
+			d.max = (d.min || 0) + 10000;
+			p.push({ min: d.max, max: null, taux: d.taux });
+			dessiner(p);
+		})
+		.on("click.rsed", ".rs-oter", (ev) => {
+			const p = rs_lire_edition($carte); p.splice(cint($(ev.currentTarget).data("i")), 1);
+			let min = 0; p.forEach((x, i) => { x.min = min; if (i === p.length - 1) x.max = null; min = x.max; });
+			dessiner(p);
+		})
+		.on("click.rsed", ".rs-annuler", () => rs_charger($main))
+		.on("click.rsed", ".rs-enregistrer", () => {
+			const paliers = rs_lire_edition($carte);
+			frappe.confirm(`Changer le barème <b>${rs_e(b.nom)}</b> ?<br>Tout ce que ses clients ont gagné sur la période
+				(du ${rs_jour(b.de)} au ${rs_jour(b.a)}) sera recalculé avec ces tranches. L’ancien barème est gardé dans l’historique.`, () => {
+				frappe.call({ method: RS_API + ".enregistrer", type: "POST", args: { bareme: b.name, paliers: JSON.stringify(paliers) }, freeze: true })
+					.then((r) => {
+						frappe.show_alert({ message: (r.message || {}).change ? "Barème enregistré." : "Rien n’a changé.", indicator: "green" });
+						rs_charger($main);
+					});
+			});
+		});
+}
+
+function rs_nouveau($main, e) {
+	const d = new frappe.ui.Dialog({
+		title: `Ajouter un barème pour ${e.annee}`,
+		fields: [
+			{ fieldname: "pour", fieldtype: "Select", label: "Pour", options: "Un groupe de clients\nUn seul client", default: "Un groupe de clients", reqd: 1 },
+			{ fieldname: "groupe", fieldtype: "Link", options: "Customer Group", label: "Groupe", depends_on: "eval:doc.pour=='Un groupe de clients'",
+				description: e.groupes_sans_bareme.length ? `Sans barème en ${e.annee} : ${e.groupes_sans_bareme.join(", ")}` : "" },
+			{ fieldname: "client", fieldtype: "Link", options: "Customer", label: "Client", depends_on: "eval:doc.pour=='Un seul client'",
+				description: "Son barème passe avant celui de son groupe." },
+			{ fieldtype: "HTML", options: '<p class="text-muted">Le barème est créé avec une seule tranche à 0 % : réglez ensuite ses tranches avec « Modifier ».</p>' },
+		],
+		primary_action_label: "Créer",
+		primary_action: (v) => {
+			const groupe = v.pour === "Un groupe de clients" ? v.groupe : null, client = v.pour === "Un seul client" ? v.client : null;
+			if (!groupe && !client) { frappe.msgprint("Choisissez un groupe ou un client."); return; }
+			frappe.call({ method: RS_API + ".creer", type: "POST", freeze: true,
+				args: { annee: e.annee, groupe, client, paliers: JSON.stringify([{ min: 0, max: null, taux: 0 }]) } })
+				.then(() => { d.hide(); rs_charger($main); });
+		},
+	});
+	d.show();
+}
+
+function rs_afficher($main, e) {
+	const t = e.totaux || {}, suivante = e.annee + 1;
+	const part = t.cagnottes ? Math.round(t.utilise / t.cagnottes * 100) : 0;
+	const passee = e.annee < e.cette_annee, future = e.annee > e.cette_annee;
+	const gagnants = (e.gains || []).filter((g) => g.ristourne > 0), autres = (e.gains || []).filter((g) => !(g.ristourne > 0));
+	const ligne_gain = (g) => `<tr class="${g.ristourne > 0 ? "" : "zero"}">
+		<td><a href="/app/customer/${encodeURIComponent(g.client)}">${rs_e(g.nom)}</a>${g.propre ? ' <span class="rs-pastille orange">barème à lui</span>' : ""}</td>
+		<td>${rs_e(g.groupe)}</td><td>${rs_dt(g.achats)}</td><td>${rs_pc(g.taux_tranche)}</td>
+		<td><b>${rs_dt(g.ristourne, 3)}</b></td>
+		<td>${g.manque == null ? '<span class="rs-pastille">dernière tranche</span>' : `encore ${rs_dt(g.manque)} → ${rs_pc(g.taux_suivant)}`}</td></tr>`;
+	$main.html(`
+		<div class="rs-intro">Le client <b>gagne</b> sa ristourne sur ses achats de l’année (bons de livraison validés, hors taxes), selon le barème de son groupe.
+			Le 1er janvier suivant, elle devient sa <b>cagnotte</b> : libérée par douzièmes chaque mois, utilisée en remise sur ses commandes, perdue au 31 décembre.</div>
+		<div class="rs-annees">${(e.annees || []).map((a) => `<button type="button" class="rs-annee ${a === e.annee ? "on" : ""}" data-annee="${a}">${a}</button>`).join("")}</div>
+		${e.peut_regler && !passee && (e.a_reconduire || []).length ? `<div class="rs-alerte">
+			<span><b>Aucun barème pour ${suivante}</b> (${rs_e(e.a_reconduire.join(", "))}). Sans barème, dès le 1er janvier ${suivante}
+				la fiche de ces clients n’affichera plus rien à gagner.</span>
+			<button type="button" class="btn btn-primary btn-sm rs-reconduire">Reconduire les barèmes de ${e.annee} pour ${suivante}</button></div>` : ""}
+		<div class="rs-tuiles">
+			<div class="rs-tuile"><div class="t">Achats des clients à barème en ${e.annee}</div><div class="v">${rs_dt(t.achats)}</div><div class="s">${rs_n(t.acheteurs)} client(s)</div></div>
+			<div class="rs-tuile"><div class="t">Ristourne gagnée en ${e.annee}</div><div class="v">${rs_dt(t.gagne)}</div><div class="s">${rs_n(t.gagnants)} client(s) · cagnotte de ${suivante}</div></div>
+			<div class="rs-tuile"><div class="t">Cagnottes de ${e.annee}</div><div class="v">${rs_dt(t.cagnottes)}</div><div class="s">${rs_n((e.cagnottes || []).length)} client(s) · gagnées en ${e.annee - 1}</div></div>
+			<div class="rs-tuile"><div class="t">Utilisé en remise</div><div class="v">${rs_dt(t.utilise)}</div><div class="s">${part} % des cagnottes</div></div>
+			<div class="rs-tuile"><div class="t">${passee ? "Perdu au 31 décembre" : "Reste à utiliser avant le 31/12"}</div><div class="v">${rs_dt(t.reste)}</div><div class="s">${passee || future ? "" : `dont ${rs_dt(t.disponible)} disponibles aujourd’hui`}</div></div>
+		</div>
+
+		<div class="rs-bloc"><h3>Les barèmes de ${e.annee}</h3>
+			<div class="rs-sous">Un barème par groupe de clients. Le calcul se fait par tranches : chaque taux ne porte que sur les achats de sa tranche.</div>
+			${(e.baremes || []).length ? `<div class="rs-baremes">${e.baremes.map((b) => rs_carte_bareme(b, e)).join("")}</div>`
+				: `<div class="rs-vide">Aucun barème pour ${e.annee}.</div>`}
+			<div class="rs-actions" style="align-items:center">
+				${e.peut_regler ? '<button type="button" class="btn btn-default btn-sm rs-nouveau">+ Ajouter un barème</button>' : ""}
+				${(e.groupes_sans_bareme || []).length ? `<span class="text-muted" style="font-size:13px">Groupes de professionnels sans barème en ${e.annee} : <b>${rs_e(e.groupes_sans_bareme.join(", "))}</b></span>` : ""}
+			</div>
+		</div>
+
+		<div class="rs-bloc"><h3>Ce que chaque client a gagné en ${e.annee}</h3>
+			<div class="rs-sous">${passee ? `Versé en cagnotte le 1er janvier ${suivante}.` : `À ce jour. Ce montant deviendra sa cagnotte le 1er janvier ${suivante}.`}</div>
+			${(e.gains || []).length ? `<table class="rs-table"><thead><tr><th>Client</th><th>Groupe</th><th>Achats HT</th><th>Tranche atteinte</th><th>Ristourne gagnée</th><th>Pour passer au taux suivant</th></tr></thead>
+				<tbody>${gagnants.map(ligne_gain).join("")}</tbody>
+				<tbody class="rs-autres-lignes" style="display:none">${autres.map(ligne_gain).join("")}</tbody></table>
+				${autres.length ? `<div class="rs-actions"><button type="button" class="btn btn-default btn-xs rs-voir-autres">Montrer aussi les ${rs_n(autres.length)} client(s) qui n’ont encore rien gagné</button></div>` : ""}`
+				: `<div class="rs-vide">Aucun achat de client à barème en ${e.annee}.</div>`}
+		</div>
+
+		<div class="rs-bloc"><h3>Les cagnottes de ${e.annee}</h3>
+			<div class="rs-sous">Gagnées sur les achats de ${e.annee - 1}. ${passee || future ? "" : `${rs_n(e.mois_liberes)} douzième(s) libéré(s) à ce jour. `}Cliquez sur un client pour voir ses commandes remisées.</div>
+			${(e.cagnottes || []).length ? `<table class="rs-table"><thead><tr><th>Client</th><th>Cagnotte de l’année</th><th>Libéré à ce jour</th><th>Utilisé</th><th>Disponible aujourd’hui</th><th>${passee ? "Perdu" : "Non utilisé"}</th></tr></thead><tbody>
+				${e.cagnottes.map((c, i) => `<tr class="clic" data-cagnotte="${i}"><td>▸ <a href="/app/customer/${encodeURIComponent(c.client)}" onclick="event.stopPropagation()">${rs_e(c.nom)}</a></td>
+					<td><b>${rs_dt(c.annuel, 3)}</b></td><td>${rs_dt(c.libere, 3)}</td><td>${rs_dt(c.utilise, 3)}</td><td>${rs_dt(c.disponible, 3)}</td>
+					<td>${c.reste > 0.0005 ? rs_dt(c.reste, 3) : '<span class="rs-pastille">tout utilisé</span>'}</td></tr>
+					<tr class="detail" data-detail="${i}" style="display:none"><td colspan="6">${c.utilisations.length
+						? c.utilisations.map((u) => `${rs_jour(u.date)} · <a href="/app/sales-order/${encodeURIComponent(u.commande || "")}">${rs_e(u.commande)}</a> · <b>${rs_dt(u.montant, 3)}</b>`).join("<br>")
+						: "Aucune remise prise sur cette cagnotte."}</td></tr>`).join("")}</tbody></table>`
+				: `<div class="rs-vide">Aucune cagnotte en ${e.annee}.${future ? ` Elles seront créées le 1er janvier ${e.annee}, à partir de ce que chacun a gagné en ${e.annee - 1}.` : ""}</div>`}
+		</div>`);
+
+	$main.find(".rs-bareme").each((_, el) => {
+		const $carte = $(el), b = (e.baremes || []).find((x) => x.name === $carte.data("bareme"));
+		rs_simuler($carte, b.paliers);
+		$carte.on("input", ".rs-montant", () => rs_simuler($carte, $carte.hasClass("edition") ? rs_lire_edition($carte) : b.paliers));
+		$carte.on("click", ".rs-modifier", () => rs_editer($main, $carte, b));
+	});
+	$main.off(".rs")
+		.on("click.rs", ".rs-annee", (ev) => rs_charger($main, cint($(ev.currentTarget).data("annee"))))
+		.on("click.rs", ".rs-nouveau", () => rs_nouveau($main, e))
+		.on("click.rs", ".rs-voir-autres", (ev) => { $main.find(".rs-autres-lignes").show(); $(ev.currentTarget).closest(".rs-actions").remove(); })
+		.on("click.rs", "tr[data-cagnotte]", (ev) => $main.find(`tr[data-detail="${$(ev.currentTarget).data("cagnotte")}"]`).toggle())
+		.on("click.rs", ".rs-reconduire", () => {
+			frappe.confirm(`Créer pour <b>${suivante}</b> les mêmes barèmes qu’en ${e.annee} ?<br>Vous pourrez ensuite changer leurs tranches.`, () => {
+				frappe.call({ method: RS_API + ".reconduire", type: "POST", args: { annee: e.annee }, freeze: true }).then((r) => {
+					frappe.show_alert({ message: `${((r.message || {}).crees || []).length} barème(s) créé(s) pour ${suivante}.`, indicator: "green" });
+					rs_charger($main, suivante);
+				});
+			});
+		});
+}

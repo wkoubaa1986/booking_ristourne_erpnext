@@ -24,28 +24,43 @@ def _is_fiche_client_allowed(customer_name: str) -> bool:
     except Exception:
         return True
 
-def find_applicable_ristourne(customer):
-    client_doc = frappe.get_doc("Customer", customer)
-    group = client_doc.customer_group
+def choisir_bareme(baremes, jour):
+    """Parmi les barèmes validés d'un client (ou d'un groupe), celui qui vaut à cette date : celui dont la période
+    couvre la date ; à défaut le dernier commencé avant elle (une année qui n'a pas encore son barème garde le
+    précédent, comme avant) ; à défaut le premier de la liste."""
+    jour = getdate(jour)
+    tries = sorted(baremes or [], key=lambda b: str(b.get("valable_de") or ""), reverse=True)
+    for b in tries:
+        debut, fin = b.get("valable_de"), b.get("valable_jusquà")
+        if debut and fin and getdate(debut) <= jour <= getdate(fin):
+            return b
+    for b in tries:
+        if b.get("valable_de") and getdate(b.get("valable_de")) <= jour:
+            return b
+    return tries[0] if tries else None
 
-    # 1️⃣ Ristourne spécifique au client, uniquement validée
-    ristourne = frappe.get_value(
-        "Ristourne",
-        {"client": customer, "docstatus": 1},
-        "*",
-        as_dict=True,
-    )
 
-    # 2️⃣ Sinon, ristourne par groupe client, uniquement validée
-    if not ristourne:
-        ristourne = frappe.get_value(
-            "Ristourne",
-            {"group_client": group, "docstatus": 1},
-            "*",
-            as_dict=True,
-        )
+def find_applicable_ristourne(customer, on_date=None):
+    """Le barème du client À UNE DATE (aujourd'hui par défaut) : le sien avant celui de son groupe.
 
-    return ristourne
+    Jusqu'au 06/12/2026 la date n'était pas regardée : avec les barèmes 2025 et 2026 tous deux validés, c'était le
+    dernier modifié qui gagnait. Créer le barème 2027 en décembre aurait vidé la fiche des clients (période 2027,
+    aucune vente) et fait calculer leur ristourne 2026 avec le barème 2027."""
+    jour = getdate(on_date or today())
+    group = frappe.db.get_value("Customer", customer, "customer_group")
+    if group is None and not frappe.db.exists("Customer", customer):
+        frappe.throw(_("Client introuvable : {0}").format(customer), frappe.DoesNotExistError)
+
+    filtres = [{"client": customer}]
+    if group:
+        filtres.append({"group_client": group, "client": ["is", "not set"]})
+    for filtre in filtres:
+        baremes = frappe.get_all("Ristourne", filters=dict(filtre, docstatus=1), fields=["*"],
+                                 order_by="valable_de desc, modified desc")
+        choisi = choisir_bareme(baremes, jour)
+        if choisi:
+            return choisi
+    return None
 
 def get_delivery_notes_in_ristourne_period(customer, valid_from, valid_until):
     result = frappe.db.sql("""
@@ -125,8 +140,8 @@ def generate_ristourne_report_with_token(token):
     journal.tracer(customer, journal.RAPPORT)
     return generate_ristourne_report(customer)
 
-def generate_ristourne_report(customer):
-    ristourne = find_applicable_ristourne(customer)
+def generate_ristourne_report(customer, on_date=None):
+    ristourne = find_applicable_ristourne(customer, on_date)
 
     # ✅ If no ristourne → fallback to sales only
     if not ristourne:
@@ -1679,8 +1694,9 @@ def _generer_ristournes_actives(
         batch_count = 0
         for cust in iter_customers(page_size=5000, only=target_customers):
             try:
-                # 1) Paliers via report
-                report = gen_report(cust)
+                # 1) Paliers via report — ceux du barème de l'année N-1 : c'est sous ce barème que le client a
+                #    acheté, pas sous celui de l'année qui commence (06/12/2026).
+                report = gen_report(cust, on_date=_y_bounds(prev_year)[1])
                 paliers = report.get("paliers") or []
                 if not paliers:
                     skipped += 1

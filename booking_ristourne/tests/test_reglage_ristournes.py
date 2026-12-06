@@ -1,0 +1,142 @@
+# -*- coding: utf-8 -*-
+"""Page « Ristournes » (06/12/2026) : barèmes par année, calcul par tranches, garde des écritures — et le choix du
+barème SELON LA DATE (avant, le dernier modifié gagnait : créer le barème 2027 en décembre aurait faussé 2026)."""
+from __future__ import annotations
+
+import datetime
+import inspect
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+import frappe
+
+from booking_ristourne import jobs, reglage_ristournes as G, ristourne as R
+
+TECHNICIEN = [{"min": 0.0, "max": 3000.0, "taux": 0.0}, {"min": 3000.0, "max": 10000.0, "taux": 5.0},
+              {"min": 10000.0, "max": 20000.0, "taux": 7.5}, {"min": 20000.0, "max": None, "taux": 10.0}]
+
+
+def _bareme(nom, de, a):
+    return frappe._dict({"name": nom, "valable_de": de, "valable_jusquà": a})
+
+
+class TestChoixDuBaremeSelonLaDate(unittest.TestCase):
+    B25, B26, B27 = (_bareme("2025", "2025-01-01", "2025-12-31"), _bareme("2026", "2026-01-01", "2026-12-31"),
+                     _bareme("2027", "2027-01-01", "2027-12-31"))
+
+    def test_celui_qui_couvre_la_date(self):
+        tous = [self.B27, self.B25, self.B26]
+        self.assertEqual(R.choisir_bareme(tous, "2026-12-06").name, "2026")       # décembre 2026, le 2027 déjà créé
+        self.assertEqual(R.choisir_bareme(tous, "2027-01-01").name, "2027")
+        self.assertEqual(R.choisir_bareme(tous, "2026-12-31").name, "2026")       # le calcul du 1er janvier, pour N-1
+
+    def test_une_annee_sans_bareme_garde_le_precedent(self):
+        self.assertEqual(R.choisir_bareme([self.B25, self.B26], "2027-02-01").name, "2026")
+
+    def test_avant_tout_bareme_ou_sans_bareme(self):
+        self.assertEqual(R.choisir_bareme([self.B26, self.B27], "2024-06-01").name, "2027")
+        self.assertIsNone(R.choisir_bareme([], "2026-01-01"))
+
+    def test_le_calcul_du_premier_janvier_prend_le_bareme_de_l_annee_ecoulee(self):
+        source = inspect.getsource(R._generer_ristournes_actives)
+        self.assertIn("gen_report(cust, on_date=_y_bounds(prev_year)[1])", source)
+        self.assertIn("find_applicable_ristourne(customer, on_date)", inspect.getsource(R.generate_ristourne_report))
+        self.assertIn("_generer_ristournes_actives(", inspect.getsource(jobs.yearly_generate_ristournes_job))
+
+    def test_le_bareme_d_un_client_ne_sert_pas_a_tout_son_groupe(self):
+        self.assertIn('"client": ["is", "not set"]', inspect.getsource(R.find_applicable_ristourne))
+
+
+class TestCalculParTranches(unittest.TestCase):
+    def test_douze_mille_dinars_de_technicien(self):
+        """L'exemple donné au gérant : on lit « 7,5 % », on attend 900 DT ; le calcul par tranches donne 500 DT."""
+        c = G.calcul(12000, TECHNICIEN)
+        self.assertEqual((c["ristourne"], c["taux_effectif"], c["taux_tranche"]), (500.0, 4.17, 7.5))
+        self.assertEqual((c["manque"], c["taux_suivant"]), (8000.0, 10.0))
+
+    def test_sous_le_premier_seuil(self):
+        c = G.calcul(694, TECHNICIEN)
+        self.assertEqual((c["ristourne"], c["taux_tranche"], c["manque"], c["taux_suivant"]), (0.0, 0.0, 2306.0, 5.0))
+
+    def test_derniere_tranche(self):
+        c = G.calcul(25000, TECHNICIEN)
+        self.assertEqual(c["ristourne"], 350 + 750 + 500)
+        self.assertIsNone(c["manque"])
+
+    def test_un_total_negatif_ne_donne_rien(self):
+        self.assertEqual(G.calcul(-500, TECHNICIEN)["ristourne"], 0.0)
+
+    def test_le_meme_calcul_que_la_fiche_du_client(self):
+        montant, _ = R.calculate_cumulative_ristourne(12000, G._lignes(TECHNICIEN))
+        self.assertEqual(montant, 500.0)
+
+
+class TestTranches(unittest.TestCase):
+    def test_lecture_des_lignes_enregistrees(self):
+        lignes = [{"montant_ht_minimum": "3000", "montant_ht_maximum": "10000", "pourcentage_de_réduction": 5.0},
+                  {"montant_ht_minimum": "0", "montant_ht_maximum": "3000", "pourcentage_de_réduction": 0.0},
+                  {"montant_ht_minimum": "10000", "montant_ht_maximum": "10000000", "pourcentage_de_réduction": 7.5}]
+        self.assertEqual(G.lire_paliers(lignes), [{"min": 0.0, "max": 3000.0, "taux": 0.0}, {"min": 3000.0, "max": 10000.0, "taux": 5.0},
+                                                  {"min": 10000.0, "max": None, "taux": 7.5}])          # 10 000 000 = « et plus »
+
+    def test_ecriture_puis_relecture(self):
+        lignes = G._lignes(TECHNICIEN)
+        self.assertEqual(lignes[-1]["montant_ht_maximum"], G.MAX_ENREGISTRE)
+        self.assertEqual(lignes[0], {"montant_ht_minimum": "0", "montant_ht_maximum": "3000", "pourcentage_de_réduction": 0.0})
+        self.assertEqual(G.lire_paliers(lignes), TECHNICIEN)
+
+    def test_tranches_valides(self):
+        self.assertEqual(G.valider_paliers(json.dumps(TECHNICIEN)), TECHNICIEN)
+        self.assertEqual(G.valider_paliers([{"min": 0, "max": "", "taux": 2}]), [{"min": 0.0, "max": None, "taux": 2.0}])
+
+    def test_tranches_refusees(self):
+        for mauvais in ([], [{"min": 10, "max": None, "taux": 1}],
+                        [{"min": 0, "max": 100, "taux": 1}, {"min": 200, "max": None, "taux": 2}],      # trou
+                        [{"min": 0, "max": 300, "taux": 1}, {"min": 200, "max": None, "taux": 2}],      # chevauchement
+                        [{"min": 0, "max": 100, "taux": 1}],                                            # pas de « et plus »
+                        [{"min": 0, "max": None, "taux": 150}], [{"min": 0, "max": None, "taux": -1}]):
+            with self.assertRaises(frappe.ValidationError, msg=str(mauvais)):
+                G.valider_paliers(mauvais)
+
+    def test_douziemes_liberes(self):
+        jour = datetime.date(2026, 12, 6)
+        self.assertEqual((G._mois_liberes(2025, jour), G._mois_liberes(2026, jour), G._mois_liberes(2027, jour)), (12, 12, 0))
+        self.assertEqual(G._mois_liberes(2026, datetime.date(2026, 1, 3)), 1)                             # janvier compte
+
+
+class TestGardes(unittest.TestCase):
+    def test_lecture_direction_et_responsables_des_ventes(self):
+        with patch.object(frappe, "only_for", side_effect=frappe.PermissionError) as garde:
+            with self.assertRaises(frappe.PermissionError):
+                G.etat(2026)
+        garde.assert_called_once_with(G.LECTURE)
+
+    def test_ecriture_direction_seulement_avant_toute_chose(self):
+        with patch.object(frappe, "only_for", side_effect=frappe.PermissionError) as garde, \
+                patch.object(frappe, "get_doc", side_effect=AssertionError("rien n'est lu")), \
+                patch.object(frappe, "new_doc", side_effect=AssertionError("rien n'est créé")):
+            for appel in (lambda: G.enregistrer("X", "[]"), lambda: G.creer(2027, "[]", groupe="Technicien"), lambda: G.reconduire(2026)):
+                with self.assertRaises(frappe.PermissionError):
+                    appel()
+        self.assertEqual([a.args for a in garde.call_args_list], [(G.ECRITURE,)] * 3)
+
+    def test_les_ecritures_sont_des_post(self):
+        for f in (G.enregistrer, G.creer, G.reconduire):
+            self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[f], ["POST"], f.__name__)
+            self.assertNotIn(f, frappe.guest_methods)
+
+    def test_la_page(self):
+        dossier = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "booking_ristourne", "page", "ristournes")
+        with open(os.path.join(dossier, "ristournes.json"), encoding="utf-8") as f:
+            page = json.load(f)
+        self.assertEqual({r["role"] for r in page["roles"]}, set(G.LECTURE))
+        with open(os.path.join(dossier, "ristournes.js"), encoding="utf-8") as f:
+            js = f.read()
+        for attendu in ('frappe.pages["ristournes"].on_page_load', "function rs_calcul(total, paliers)", ".rs-reconduire", "e.peut_regler"):
+            self.assertIn(attendu, js)
+
+
+if __name__ == "__main__":
+    unittest.main()
