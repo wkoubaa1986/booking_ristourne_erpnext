@@ -1135,8 +1135,10 @@ def telecharger_liste_prix(token, name):
         frappe.throw(_("Liste introuvable."), frappe.DoesNotExistError)
 
     print_format = PRINT_FORMAT_CLIENT if frappe.db.exists("Print Format", PRINT_FORMAT_CLIENT) else None
-    pdf = frappe.get_print("Liste prix documents", name, print_format=print_format, as_pdf=True,
-                           no_letterhead=1)
+    # Par `listes_prix.imprimer` : le rôle Invité ne lit plus les listes de prix (06/12/2026), le droit vient du jeton.
+    from booking_ristourne import listes_prix
+
+    pdf = listes_prix.imprimer(name, print_format, pdf=True, sans_entete=1)
     _tracer(customer, "pdf_liste", name)
     frappe.local.response.filename = f"{name}.pdf"
     frappe.local.response.filecontent = pdf

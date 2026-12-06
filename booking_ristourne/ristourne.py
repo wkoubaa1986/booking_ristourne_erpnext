@@ -995,9 +995,11 @@ def get_info_message(token=None):
         if not frappe.db.exists("Liste prix documents", docname):
             return "#"
 
-        # ✅ encodage URL pour gérer les &, espaces, etc.
-        encoded_name = quote(docname, safe="")
-        return f"/printview?doctype=Liste%20prix%20documents&name={encoded_name}"
+        # Par le jeton de la fiche (06/12/2026) : le rôle Invité ne lit plus les listes de prix, l'ancien lien
+        # /printview ne s'ouvrirait plus. `listes_prix.ouvrir` vérifie que la liste est bien celle du client.
+        from booking_ristourne import listes_prix
+
+        return frappe.utils.escape_html(listes_prix.lien_fiche(token, docname))
 
     # ------------------------------------------------
     # 7) RENDU RÉCURSIF DES ENFANTS
