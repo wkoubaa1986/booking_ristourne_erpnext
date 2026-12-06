@@ -108,6 +108,17 @@ class TestTauxSurToutLeMontant(unittest.TestCase):
         self.assertIn("mode", inspect.signature(G.enregistrer).parameters)
         self.assertIn("mode", inspect.signature(G.creer).parameters)
 
+    def test_la_fiche_du_client_dit_la_regle(self):
+        """« la ristourne sur global à partir d'un seuil, j'arrive pas à la voir » (06/12/2026) : la fiche montrait un
+        tableau par tranches avec un maximum de 100000000000.00. Elle dit maintenant la règle, où en est le client,
+        ce qui lui manque et ce qu'il gagnera."""
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "www", "fiche_client.html"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn("function ristourneSurTout(r) {", page)
+        self.assertIn("r.has_ristourne && r.mode === 'Sur tout le montant'", page)
+        self.assertIn("sur tous vos achats HT de l’année", page)
+        self.assertIn("p.palier_maximum < 9999999 ? p.palier_maximum.toFixed(2) : 'et plus'", page)   # jamais le grand nombre
+
     def test_le_champ_du_bareme(self):
         with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fixtures", "doctype.json"), encoding="utf-8") as f:
             bareme = [d for d in json.load(f) if d["name"] == "Ristourne"][0]
@@ -227,6 +238,12 @@ class TestGardes(unittest.TestCase):
         # « pour Taurus comment ça se fait » : un client à barème propre qui n'a encore rien gagné n'est pas caché.
         self.assertIn("g.ristourne > 0 || g.propre", js)
         self.assertIn("montres.map(ligne_gain)", js)
+        # « ajoute une case chiffre d'affaires de déclenchement » (06/12/2026) : sur la carte, en modification, à la
+        # création. C'est la première tranche à 0 %, montrée pour ce qu'elle est — rien de plus n'est enregistré.
+        self.assertGreaterEqual(js.count("Chiffre d’affaires de déclenchement"), 4)
+        for attendu in ("const rs_declenchement = (paliers) =>", 'class="rs-declenchement"', "rs_apres_declenchement(paliers)",
+                        "[{ min: 0, max: declenchement, taux: 0 }]"):
+            self.assertIn(attendu, js)
         for attendu in ("rs-supprimer", 'RS_API + ".supprimer"', "Le barème supprimé reste dans l’historique."):
             self.assertIn(attendu, js)
         import inspect

@@ -1126,6 +1126,43 @@ function noteComptesLies(r) {
   p.textContent = 'Vos achats sont additionnés avec ceux de : ' + r.comptes_lies.join(', ') + '. Vous partagez la même ristourne.';
   return p.outerHTML;
 }
+/* Barème « Sur tout le montant » : un taux sur TOUS les achats de l’année dès qu’un seuil est atteint.
+   On dit la règle, où en est le client, ce qui lui manque et ce qu’il gagnera — pas un tableau par tranches. */
+function ristourneSurTout(r) {
+  const tnd = (v, d) => Number(v || 0).toLocaleString('fr-FR', { minimumFractionDigits: d || 0, maximumFractionDigits: d || 0 }) + ' TND';
+  const pc = (v) => Number(v || 0).toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' %';
+  const total = Number(r.total_ht) || 0;
+  const seuils = r.paliers.filter(p => p.pourcentage > 0).sort((a, b) => a.palier_minimum - b.palier_minimum);
+  if (!seuils.length) return '<p style="color:#888;">Aucune ristourne configurée pour vous.</p>';
+  const atteint = seuils.filter(p => total >= p.palier_minimum).pop();
+  const suivant = seuils.find(p => p.palier_minimum > total);
+  const cible = suivant || atteint;
+  const part = Math.max(0, Math.min(100, cible.palier_minimum > 0 ? total / cible.palier_minimum * 100 : 100));
+  const regle = seuils.length === 1
+    ? `<b>${pc(seuils[0].pourcentage)} sur tous vos achats HT de l’année</b>` + (seuils[0].palier_minimum > 0 ? `, dès que vos achats atteignent <b>${tnd(seuils[0].palier_minimum)}</b>.` : '.')
+    : 'un taux sur <b>tous vos achats HT de l’année</b>, selon le seuil atteint.';
+  let etat = '';
+  if (atteint) {
+    etat += `<p style="margin:8px 0 0;">✅ Seuil atteint. Votre ristourne à ce jour : ${pc(atteint.pourcentage)} × ${tnd(total)} = <b>${tnd(r.ristourne, 3)}</b>, utilisable en ${N1}.</p>`;
+  }
+  if (suivant) {
+    const manque = suivant.palier_minimum - total;
+    etat += `<p style="margin:8px 0 0;">${atteint ? 'Prochain taux : ' + pc(suivant.pourcentage) + '. ' : 'Vous en êtes à <b>' + tnd(total) + '</b>. '}Encore <b>${tnd(manque)}</b> d’achats
+      et vous gagnez <b>${tnd(suivant.palier_minimum * suivant.pourcentage / 100)}</b> de ristourne, utilisable en ${N1}.</p>`;
+  }
+  let html = `<div style="background:#f7fbff;border:1px solid #cfe4ff;border-radius:8px;padding:14px;margin:10px 0;">
+    <div style="font-size:16px;">🎯 Votre ristourne : ${regle}</div>
+    <div style="background:#e3ecf7;border-radius:6px;height:14px;margin:12px 0 4px;overflow:hidden;">
+      <div style="background:${suivant ? '#2f80ed' : '#27ae60'};height:100%;width:${part.toFixed(0)}%;"></div></div>
+    <div style="display:flex;justify-content:space-between;font-size:13px;color:#555;"><span>${tnd(total)} d’achats</span><span>${suivant ? 'seuil : ' + tnd(suivant.palier_minimum) : 'seuil atteint'}</span></div>
+    ${etat}</div>`;
+  if (seuils.length > 1) {
+    html += `<div class="table-wrapper"><table><tr><th>Achats HT de l’année</th><th>Taux sur tous vos achats</th></tr>
+      ${seuils.map(p => `<tr${p === atteint ? ' style="font-weight:bold;background:#eaf7ee;"' : ''}><td>à partir de ${tnd(p.palier_minimum)}</td><td>${pc(p.pourcentage)}</td></tr>`).join('')}
+      </table></div>`;
+  }
+  return html;
+}
 function loadDashboard(token) {
   fetch(`/api/method/booking_ristourne.ristourne.generate_ristourne_report_with_token?token=${encodeURIComponent(token)}`)
     .then(r => r.json())
@@ -1177,7 +1214,9 @@ function loadDashboard(token) {
       });
 
       // ---- TABLEAU DES PALIERS (restauré, rendu mobile friendly) ----
-      if (r.has_ristourne && r.paliers && r.paliers.length > 0) {
+      if (r.has_ristourne && r.mode === 'Sur tout le montant' && r.paliers && r.paliers.length > 0) {
+        document.getElementById('paliers_table').innerHTML = ristourneSurTout(r) + noteComptesLies(r);
+      } else if (r.has_ristourne && r.paliers && r.paliers.length > 0) {
         let html = `
           <h3>Détails des Paliers</h3>
           <div class="table-wrapper">
@@ -1192,7 +1231,7 @@ function loadDashboard(token) {
         r.paliers.forEach(p => {
           html += `<tr>
             <td>${p.palier_minimum.toFixed(2)}</td>
-            <td>${p.palier_maximum ? p.palier_maximum.toFixed(2) : '∞'}</td>
+            <td>${p.palier_maximum && p.palier_maximum < 9999999 ? p.palier_maximum.toFixed(2) : 'et plus'}</td>
             <td>${p.pourcentage.toFixed(2)}%</td>
             <td>${p.montant_applique_ht.toFixed(2)}</td>
             <td>${p.montant_ristourne.toFixed(2)}</td>
@@ -1204,7 +1243,6 @@ function loadDashboard(token) {
           <td>${r.ristourne.toFixed(2)}</td>
         </tr>`;
         html += `</table></div>`;
-        if (r.mode === 'Sur tout le montant') html += `<p style="color:#555;">Le taux du palier atteint s’applique à tous vos achats de la période.</p>`;
         html += noteComptesLies(r);
         document.getElementById('paliers_table').innerHTML = html;
       } else {

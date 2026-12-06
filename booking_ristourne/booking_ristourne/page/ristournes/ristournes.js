@@ -92,6 +92,15 @@ function rs_charger($main, annee) {
 	});
 }
 
+/** Le chiffre d’affaires de déclenchement d’un barème : la fin de sa première tranche quand elle est à 0 %.
+ *  En dessous, pas de ristourne. 0 = le barème joue dès le premier dinar. (Rien de plus n’est enregistré : c’est
+ *  cette première tranche à 0 %, montrée pour ce qu’elle est.) */
+const rs_declenchement = (paliers) => (paliers.length > 1 && !Number(paliers[0].taux) ? Number(paliers[0].max) || 0 : 0);
+const rs_apres_declenchement = (paliers) => (rs_declenchement(paliers) > 0 ? paliers.slice(1) : paliers);
+const rs_phrase_declenchement = (paliers) => (rs_declenchement(paliers) > 0
+	? `Chiffre d’affaires de déclenchement : <b>${rs_dt(rs_declenchement(paliers))}</b> HT <span class="text-muted">— en dessous, pas de ristourne</span>`
+	: `Chiffre d’affaires de déclenchement : <b>aucun</b> <span class="text-muted">— la ristourne joue dès le premier dinar</span>`);
+
 function rs_tranche(p) {
 	return p.max == null ? `Au-delà de ${rs_n(p.min)} DT` : `De ${rs_n(p.min)} à ${rs_n(p.max)} DT`;
 }
@@ -110,8 +119,9 @@ function rs_carte_bareme(b, e) {
 }
 
 function rs_tableau_paliers(paliers) {
-	return `<table class="rs-table"><thead><tr><th>Tranche d’achats HT</th><th>Taux</th></tr></thead><tbody>
-		${paliers.map((p) => `<tr class="${p.taux ? "" : "zero"}"><td>${rs_tranche(p)}</td><td><b>${rs_pc(p.taux)}</b></td></tr>`).join("")}</tbody></table>`;
+	return `<div class="rs-declenche" style="font-size:13px;margin:6px 0 4px">${rs_phrase_declenchement(paliers)}</div>
+		<table class="rs-table"><thead><tr><th>Tranche d’achats HT</th><th>Taux</th></tr></thead><tbody>
+		${rs_apres_declenchement(paliers).map((p) => `<tr class="${p.taux ? "" : "zero"}"><td>${rs_tranche(p)}</td><td><b>${rs_pc(p.taux)}</b></td></tr>`).join("")}</tbody></table>`;
 }
 
 function rs_simuler($carte, paliers, mode) {
@@ -121,9 +131,12 @@ function rs_simuler($carte, paliers, mode) {
 		<span class="text-muted">${RS_REGLE[mode === RS_TOUT ? RS_TOUT : RS_TRANCHES]}</span>`);
 }
 
-/** Les tranches en saisie : on ne tape que « jusqu’à » et le taux — la tranche suivante commence où finit la précédente. */
+/** Les tranches en saisie : le chiffre d’affaires de déclenchement, puis pour chaque tranche « jusqu’à » et le taux —
+ *  la tranche suivante commence où finit la précédente. */
 function rs_lire_edition($carte) {
-	const paliers = []; let min = 0;
+	const declenchement = Math.max(0, Number($carte.find(".rs-declenchement").val()) || 0);
+	const paliers = declenchement > 0 ? [{ min: 0, max: declenchement, taux: 0 }] : [];
+	let min = declenchement;
 	$carte.find(".rs-edit tbody tr").each((i, tr) => {
 		const $tr = $(tr), dernier = $tr.is(":last-child");
 		const max = dernier ? null : Number($tr.find(".max").val());
@@ -142,11 +155,15 @@ function rs_editer($main, $carte, b) {
 				<option value="${RS_TRANCHES}" ${mode === RS_TRANCHES ? "selected" : ""}>Par tranches (chaque taux sur sa tranche)</option>
 				<option value="${RS_TOUT}" ${mode === RS_TOUT ? "selected" : ""}>Sur tout le montant (le taux atteint sur tous les achats)</option>
 			</select></label>`);
-		$carte.find(".rs-corps").html(`<table class="rs-table rs-edit"><thead><tr><th>De</th><th>Jusqu’à</th><th>Taux %</th><th></th></tr></thead><tbody>
-			${paliers.map((p, i) => `<tr><td>${rs_n(p.min)} DT</td>
-				<td>${i === paliers.length - 1 ? "et plus" : `<input type="number" class="max" min="0" step="500" value="${p.max}">`}</td>
+		const lignes = rs_apres_declenchement(paliers);
+		$carte.find(".rs-corps").html(`<label style="font-size:13px;font-weight:600;margin:8px 0 2px;display:block">Chiffre d’affaires de déclenchement :
+				<input type="number" class="rs-declenchement" min="0" step="500" value="${rs_declenchement(paliers)}" style="width:110px;margin:0 6px"> DT HT</label>
+			<div class="text-muted" style="font-size:12px;margin-bottom:6px">En dessous, pas de ristourne. 0 = dès le premier dinar.</div>
+			<table class="rs-table rs-edit"><thead><tr><th>De</th><th>Jusqu’à</th><th>Taux %</th><th></th></tr></thead><tbody>
+			${lignes.map((p, i) => `<tr><td>${rs_n(p.min)} DT</td>
+				<td>${i === lignes.length - 1 ? "et plus" : `<input type="number" class="max" min="0" step="500" value="${p.max}">`}</td>
 				<td><input type="number" class="taux" min="0" max="100" step="0.5" value="${p.taux}"></td>
-				<td>${paliers.length > 1 ? `<button type="button" class="btn btn-default btn-xs rs-oter" data-i="${i}" title="Retirer cette tranche">✕</button>` : ""}</td></tr>`).join("")}
+				<td>${lignes.length > 1 ? `<button type="button" class="btn btn-default btn-xs rs-oter" data-i="${i}" title="Retirer cette tranche">✕</button>` : ""}</td></tr>`).join("")}
 			</tbody></table>
 			<div class="rs-actions"><button type="button" class="btn btn-default btn-xs rs-ajouter">+ Ajouter une tranche</button></div>
 			<div class="rs-actions"><button type="button" class="btn btn-primary btn-sm rs-enregistrer">Enregistrer</button>
@@ -157,9 +174,9 @@ function rs_editer($main, $carte, b) {
 	$carte.addClass("edition").find(".rs-modifier").hide();
 	dessiner(b.paliers.map((p) => Object.assign({}, p)));
 	$carte.off(".rsed")
-		.on("input.rsed", ".rs-edit input", () => {
-			const p = rs_lire_edition($carte);
-			$carte.find(".rs-edit tbody tr").each((i, tr) => $(tr).find("td:first").text(`${rs_n(p[i].min)} DT`));
+		.on("input.rsed", ".rs-edit input, .rs-declenchement", () => {
+			const p = rs_lire_edition($carte), sans = p.length - $carte.find(".rs-edit tbody tr").length;   // 1 s'il y a un déclenchement
+			$carte.find(".rs-edit tbody tr").each((i, tr) => $(tr).find("td:first").text(`${rs_n(p[i + sans].min)} DT`));
 			rs_simuler($carte, p, mode);
 		})
 		.on("change.rsed", ".rs-choix-mode", (ev) => {
@@ -173,7 +190,8 @@ function rs_editer($main, $carte, b) {
 			dessiner(p);
 		})
 		.on("click.rsed", ".rs-oter", (ev) => {
-			const p = rs_lire_edition($carte); p.splice(cint($(ev.currentTarget).data("i")), 1);
+			const p = rs_lire_edition($carte), sans = p.length - $carte.find(".rs-edit tbody tr").length;
+			p.splice(cint($(ev.currentTarget).data("i")) + sans, 1);
 			let min = 0; p.forEach((x, i) => { x.min = min; if (i === p.length - 1) x.max = null; min = x.max; });
 			dessiner(p);
 		})
@@ -230,13 +248,15 @@ function rs_nouveau($main, e) {
 	});
 	// Les tranches : une ligne « À partir de … DT → … % » par taux, autant qu'on veut (« + Ajouter une tranche »).
 	const $t = d.fields_dict.tranches.$wrapper;
-	const ligne = (seuil) => `<div class="rs-nt" style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
-		<span>À partir de</span><input type="number" min="0" step="any" class="form-control rs-nt-seuil" style="width:130px" value="${seuil}">
+	const ligne = (seuil, premiere) => `<div class="rs-nt" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+		<span${premiere ? ' style="font-weight:600;flex-basis:100%"' : ""}>${premiere ? "Chiffre d’affaires de déclenchement (achats HT dans l’année)" : "À partir de"}</span>
+		<input type="number" min="0" step="any" class="form-control rs-nt-seuil" style="width:130px" value="${seuil}">
 		<span>DT →</span><input type="number" min="0" max="100" step="any" class="form-control rs-nt-taux" style="width:90px" placeholder="taux">
-		<span>%</span><button type="button" class="btn btn-xs btn-default rs-nt-retirer" title="Retirer cette tranche">✕</button></div>`;
-	$t.html(`<label class="control-label">Tranches (achats HT dans l’année)</label><div class="rs-nt-lignes">${ligne(0)}</div>
-		<button type="button" class="btn btn-xs btn-default rs-nt-ajouter">+ Ajouter une tranche</button>
-		<div class="text-muted" style="font-size:12px;margin:4px 0 10px">0 = dès le premier dinar. En dessous de la première tranche, pas de ristourne.</div>`);
+		<span>%</span>${premiere ? "" : '<button type="button" class="btn btn-xs btn-default rs-nt-retirer" title="Retirer cette tranche">✕</button>'}</div>`;
+	$t.html(`<div class="rs-nt-lignes">${ligne(0, true)}</div>
+		<div class="text-muted" style="font-size:12px;margin:0 0 8px">En dessous de ce chiffre d’affaires, pas de ristourne. 0 = dès le premier dinar.</div>
+		<button type="button" class="btn btn-xs btn-default rs-nt-ajouter">+ Ajouter une tranche (un taux plus haut à partir d’un autre montant)</button>
+		<div style="margin-bottom:10px"></div>`);
 	/** Les lignes remplies (une ligne sans taux est ignorée), de la plus petite à la plus grande. */
 	const lire = () => $t.find(".rs-nt").map((_, el) => ({ seuil: Math.max(0, Number($(el).find(".rs-nt-seuil").val()) || 0),
 		taux: Number($(el).find(".rs-nt-taux").val()) || 0, vide: $(el).find(".rs-nt-taux").val() === "" })).get()
@@ -254,13 +274,11 @@ function rs_nouveau($main, e) {
 		d.fields_dict.exemple.$wrapper.html(`<div class="text-muted" style="font-size:13px"><b>Ce que cela donne :</b><br>
 			${montants.map((m) => `${rs_dt(m)} d’achats → <b>${rs_dt(rs_calcul(m, paliers(), mode).ristourne, 3)}</b>`).join("<br>")}</div>`);
 	};
-	const croix = () => $t.find(".rs-nt-retirer").toggle($t.find(".rs-nt").length > 1);   // la seule ligne ne se retire pas
 	$t.on("input", "input", exemple)
-		.on("click", ".rs-nt-ajouter", () => { $(ligne("")).appendTo($t.find(".rs-nt-lignes")).find(".rs-nt-seuil").focus(); croix(); })
-		.on("click", ".rs-nt-retirer", (ev) => { $(ev.currentTarget).closest(".rs-nt").remove(); croix(); exemple(); });
+		.on("click", ".rs-nt-ajouter", () => { $(ligne("")).appendTo($t.find(".rs-nt-lignes")).find(".rs-nt-seuil").focus(); })
+		.on("click", ".rs-nt-retirer", (ev) => { $(ev.currentTarget).closest(".rs-nt").remove(); exemple(); });
 	d.fields_dict.mode.df.onchange = exemple;
 	d.show();
-	croix();
 	exemple();
 }
 
