@@ -186,6 +186,10 @@ class TestGardes(unittest.TestCase):
         for attendu in ("% du HT", "% du TTC", "rs_part(g.ristourne, g.achats)", "rs_part(g.ristourne, g.achats_ttc)",
                         "rs_part(t.gagne, achats_gagnants)", "rs_part(t.gagne, ttc_gagnants)"):
             self.assertIn(attendu, js)
+        # « lorsque c'est par tranches, comment je peux ajouter les tranches ? » : dans la fenêtre d'ajout elle-même.
+        for attendu in ("rs-nt-ajouter", "+ Ajouter une tranche", "p.unshift({ min: 0, max: l[0].seuil, taux: 0 })"):
+            self.assertIn(attendu, js)
+        self.assertNotIn("« Modifier » pour ajouter des tranches", js)
         import inspect
         source = inspect.getsource(G._gains)
         self.assertIn("sum(base_net_total), sum(base_grand_total)", source)

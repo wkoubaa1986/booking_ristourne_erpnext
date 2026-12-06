@@ -200,33 +200,56 @@ function rs_nouveau($main, e) {
 			{ fieldname: "groupe", fieldtype: "Link", options: "Customer Group", label: "Groupe", depends_on: "eval:doc.pour=='Un groupe de clients'",
 				description: e.groupes_sans_bareme.length ? `Sans barème en ${e.annee} : ${e.groupes_sans_bareme.join(", ")}` : "" },
 			{ fieldname: "mode", fieldtype: "Select", label: "Calcul", options: `${RS_TOUT}\n${RS_TRANCHES}`, default: RS_TOUT, reqd: 1,
-				description: "Sur tout le montant : dès le seuil atteint, le taux porte sur tous ses achats de l’année. Par tranches : seulement sur ce qui dépasse le seuil." },
-			{ fieldname: "seuil", fieldtype: "Float", label: "À partir de (DT d’achats HT dans l’année)", default: 0,
-				description: "0 = dès le premier dinar." },
-			{ fieldname: "taux", fieldtype: "Float", label: "Taux de ristourne (%)", reqd: 1 },
+				description: "Sur tout le montant : le taux de la tranche atteinte porte sur tous ses achats de l’année. Par tranches : chaque taux ne porte que sur les achats de sa tranche." },
+			{ fieldtype: "HTML", fieldname: "tranches" },
 			{ fieldtype: "HTML", fieldname: "exemple" },
 		],
 		primary_action_label: "Créer",
 		primary_action: (v) => {
 			const groupe = v.pour === "Un groupe de clients" ? v.groupe : null, client = v.pour === "Un seul client" ? v.client : null;
 			if (!groupe && !client) { frappe.msgprint("Choisissez un client ou un groupe."); return; }
+			const l = lire();
+			if (!l.some((x) => x.taux > 0)) { frappe.msgprint("Indiquez au moins un taux de ristourne."); return; }
+			if (l.some((x) => x.taux > 100)) { frappe.msgprint("Un taux ne peut pas dépasser 100 %."); return; }
+			if (new Set(l.map((x) => x.seuil)).size < l.length) { frappe.msgprint("Deux tranches commencent au même montant."); return; }
 			frappe.call({ method: RS_API + ".creer", type: "POST", freeze: true,
 				args: { annee: e.annee, groupe, client, mode: v.mode, paliers: JSON.stringify(paliers()) } })
-				.then(() => { d.hide(); frappe.show_alert({ message: "Barème créé. « Modifier » pour ajouter des tranches.", indicator: "green" }); rs_charger($main); });
+				.then(() => { d.hide(); frappe.show_alert({ message: "Barème créé.", indicator: "green" }); rs_charger($main); });
 		},
 	});
+	// Les tranches : une ligne « À partir de … DT → … % » par taux, autant qu'on veut (« + Ajouter une tranche »).
+	const $t = d.fields_dict.tranches.$wrapper;
+	const ligne = (seuil) => `<div class="rs-nt" style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+		<span>À partir de</span><input type="number" min="0" step="any" class="form-control rs-nt-seuil" style="width:130px" value="${seuil}">
+		<span>DT →</span><input type="number" min="0" max="100" step="any" class="form-control rs-nt-taux" style="width:90px" placeholder="taux">
+		<span>%</span><button type="button" class="btn btn-xs btn-default rs-nt-retirer" title="Retirer cette tranche">✕</button></div>`;
+	$t.html(`<label class="control-label">Tranches (achats HT dans l’année)</label><div class="rs-nt-lignes">${ligne(0)}</div>
+		<button type="button" class="btn btn-xs btn-default rs-nt-ajouter">+ Ajouter une tranche</button>
+		<div class="text-muted" style="font-size:12px;margin:4px 0 10px">0 = dès le premier dinar. En dessous de la première tranche, pas de ristourne.</div>`);
+	/** Les lignes remplies (une ligne sans taux est ignorée), de la plus petite à la plus grande. */
+	const lire = () => $t.find(".rs-nt").map((_, el) => ({ seuil: Math.max(0, Number($(el).find(".rs-nt-seuil").val()) || 0),
+		taux: Number($(el).find(".rs-nt-taux").val()) || 0, vide: $(el).find(".rs-nt-taux").val() === "" })).get()
+		.filter((x) => !x.vide).sort((a, b) => a.seuil - b.seuil);
 	const paliers = () => {
-		const seuil = Math.max(0, Number(d.get_value("seuil")) || 0), taux = Number(d.get_value("taux")) || 0;
-		return seuil > 0 ? [{ min: 0, max: seuil, taux: 0 }, { min: seuil, max: null, taux }] : [{ min: 0, max: null, taux }];
+		const l = lire();
+		const p = l.map((x, i) => ({ min: x.seuil, max: i + 1 < l.length ? l[i + 1].seuil : null, taux: x.taux }));
+		if (!l.length) return [{ min: 0, max: null, taux: 0 }];
+		if (l[0].seuil > 0) p.unshift({ min: 0, max: l[0].seuil, taux: 0 });      // sous la première tranche : rien
+		return p;
 	};
 	const exemple = () => {
-		const seuil = Math.max(0, Number(d.get_value("seuil")) || 0), mode = d.get_value("mode");
-		const montants = seuil > 0 ? [seuil * 0.8, seuil, seuil * 1.5] : [5000, 20000];
+		const seuils = lire().map((x) => x.seuil).filter((x) => x > 0), mode = d.get_value("mode");
+		const montants = seuils.length ? [...new Set([seuils[0] * 0.8, ...seuils, seuils[seuils.length - 1] * 1.5])].slice(0, 7) : [5000, 20000];
 		d.fields_dict.exemple.$wrapper.html(`<div class="text-muted" style="font-size:13px"><b>Ce que cela donne :</b><br>
 			${montants.map((m) => `${rs_dt(m)} d’achats → <b>${rs_dt(rs_calcul(m, paliers(), mode).ristourne, 3)}</b>`).join("<br>")}</div>`);
 	};
-	["seuil", "taux", "mode"].forEach((c) => { d.fields_dict[c].df.onchange = exemple; d.fields_dict[c].$input && d.fields_dict[c].$input.on("input", exemple); });
+	const croix = () => $t.find(".rs-nt-retirer").toggle($t.find(".rs-nt").length > 1);   // la seule ligne ne se retire pas
+	$t.on("input", "input", exemple)
+		.on("click", ".rs-nt-ajouter", () => { $(ligne("")).appendTo($t.find(".rs-nt-lignes")).find(".rs-nt-seuil").focus(); croix(); })
+		.on("click", ".rs-nt-retirer", (ev) => { $(ev.currentTarget).closest(".rs-nt").remove(); croix(); exemple(); });
+	d.fields_dict.mode.df.onchange = exemple;
 	d.show();
+	croix();
 	exemple();
 }
 
@@ -246,7 +269,7 @@ function rs_afficher($main, e) {
 		<td><b>${rs_dt(g.ristourne, 3)}</b></td><td>${rs_part(g.ristourne, g.achats)}</td><td>${rs_part(g.ristourne, g.achats_ttc)}</td>
 		<td>${g.manque == null ? '<span class="rs-pastille">dernière tranche</span>' : `encore ${rs_dt(g.manque)} → ${rs_pc(g.taux_suivant)}`}</td></tr>`;
 	$main.html(`
-		<div class="rs-intro">Le client <b>gagne</b> sa ristourne sur ses achats de l’année (bons de livraison validés, hors taxes), selon le barème de son groupe.
+		<div class="rs-intro">Le client <b>gagne</b> sa ristourne sur ses achats de l’année (bons de livraison validés, hors taxes, retours déduits), selon son barème ou celui de son groupe.
 			Le 1er janvier suivant, elle devient sa <b>cagnotte</b> : libérée par douzièmes chaque mois, utilisée en remise sur ses commandes, perdue au 31 décembre.</div>
 		<div class="rs-annees">${(e.annees || []).map((a) => `<button type="button" class="rs-annee ${a === e.annee ? "on" : ""}" data-annee="${a}">${a}</button>`).join("")}</div>
 		${e.peut_regler && !passee && (e.a_reconduire || []).length ? `<div class="rs-alerte">
