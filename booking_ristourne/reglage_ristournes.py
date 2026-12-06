@@ -165,16 +165,17 @@ def _gains(annee: int, baremes: list[dict]) -> list[dict]:
         fields=["name", "customer_name", "customer_group"], limit_page_length=0)
     if not clients:
         return []
-    achats = {}
+    achats, ttc = {}, {}
     for b in baremes:                                  # un barème = une période : les ventes de SA période
         concernes = [c.name for c in clients if (par_client.get(c.name) or par_groupe.get(c.customer_group)) is b]
         if not concernes:
             continue
-        for client, total in frappe.db.sql(
-                """select customer, sum(base_net_total) from `tabDelivery Note`
+        for client, total, total_ttc in frappe.db.sql(
+                """select customer, sum(base_net_total), sum(base_grand_total) from `tabDelivery Note`
                    where docstatus = 1 and posting_date between %s and %s and customer in %s group by customer""",
                 (b["de"], b["a"], tuple(concernes))):
             achats[client] = flt(total)
+            ttc[client] = flt(total_ttc)                # la ristourne se calcule sur le HT ; le TTC sert à comparer
     lignes = []
     for c in clients:
         total = achats.get(c.name)
@@ -182,7 +183,8 @@ def _gains(annee: int, baremes: list[dict]) -> list[dict]:
             continue
         b = par_client.get(c.name) or par_groupe.get(c.customer_group)
         lignes.append(dict({"client": c.name, "nom": c.customer_name, "groupe": c.customer_group, "bareme": b["name"],
-                            "propre": bool(par_client.get(c.name)), "achats": round(total, 3)}, **calcul(total, b["paliers"], b["mode"])))
+                            "propre": bool(par_client.get(c.name)), "achats": round(total, 3),
+                            "achats_ttc": round(ttc.get(c.name) or 0, 3)}, **calcul(total, b["paliers"], b["mode"])))
     return sorted(lignes, key=lambda l: -l["achats"])
 
 
@@ -248,7 +250,8 @@ def etat(annee=None) -> dict:
         "a_reconduire": [b["nom"] for b in baremes if not any(
             (s["client"], s["groupe"]) == (b["client"], b["groupe"]) for s in suivants)],
         "gains": gains, "cagnottes": cagnottes,
-        "totaux": {"achats": round(sum(g["achats"] for g in gains), 3), "gagne": round(sum(g["ristourne"] for g in gains), 3),
+        "totaux": {"achats": round(sum(g["achats"] for g in gains), 3),
+                   "achats_ttc": round(sum(g["achats_ttc"] for g in gains), 3), "gagne": round(sum(g["ristourne"] for g in gains), 3),
                    "gagnants": sum(1 for g in gains if g["ristourne"] > 0), "acheteurs": len(gains),
                    "cagnottes": round(sum(c["annuel"] for c in cagnottes), 3),
                    "utilise": round(sum(c["utilise"] for c in cagnottes), 3),

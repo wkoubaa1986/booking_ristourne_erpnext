@@ -180,6 +180,16 @@ class TestGardes(unittest.TestCase):
             js = f.read()
         for attendu in ('frappe.pages["ristournes"].on_page_load', "function rs_calcul(total, paliers, mode)", "if (mode === RS_TOUT)", "rs-total", ".rs-reconduire", "e.peut_regler"):
             self.assertIn(attendu, js)
+        # « ajoute-moi le % par rapport à leur chiffre d'affaires global » (06/12/2026) : ristourne ÷ achats du client ;
+        # le total compare la ristourne aux achats de ceux qui l'ont gagnée, pas à ceux de tous les clients à barème.
+        # … « et aussi par rapport au TTC » : la ristourne reste calculée sur le HT, le TTC sert à comparer.
+        for attendu in ("% du HT", "% du TTC", "rs_part(g.ristourne, g.achats)", "rs_part(g.ristourne, g.achats_ttc)",
+                        "rs_part(t.gagne, achats_gagnants)", "rs_part(t.gagne, ttc_gagnants)"):
+            self.assertIn(attendu, js)
+        import inspect
+        source = inspect.getsource(G._gains)
+        self.assertIn("sum(base_net_total), sum(base_grand_total)", source)
+        self.assertIn("**calcul(total, b[\"paliers\"], b[\"mode\"])", source)      # le calcul part toujours du HT
 
 
 if __name__ == "__main__":

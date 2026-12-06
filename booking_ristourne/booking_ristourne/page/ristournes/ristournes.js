@@ -64,6 +64,7 @@ function rs_style() {
 		.rs-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 		.rs-table th { text-align: right; font-weight: 600; color: var(--text-muted); padding: 6px 8px; border-bottom: 1px solid var(--border-color, #e5e7eb); }
 		.rs-table th:first-child, .rs-table td:first-child { text-align: left; }
+		.rs-table td:not(:first-child):not(:last-child) { white-space: nowrap; }   /* un montant ne se coupe pas en deux lignes */
 		.rs-table td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--border-color, #f1f5f9); }
 		.rs-table tr.zero td { color: var(--text-muted); }
 		.rs-table tfoot tr.rs-total td { font-weight: 700; border-top: 2px solid var(--border-color, #cbd5e1); border-bottom: 0; background: var(--bg-light-gray, #f8fafc); }
@@ -234,10 +235,15 @@ function rs_afficher($main, e) {
 	const part = t.cagnottes ? Math.round(t.utilise / t.cagnottes * 100) : 0;
 	const passee = e.annee < e.cette_annee, future = e.annee > e.cette_annee;
 	const gagnants = (e.gains || []).filter((g) => g.ristourne > 0), autres = (e.gains || []).filter((g) => !(g.ristourne > 0));
+	// Part de la ristourne dans les achats du client : ce que le barème lui rend vraiment (le taux de la tranche
+	// atteinte ne porte, par tranches, que sur une partie de ses achats).
+	const rs_part = (ristourne, achats) => (achats > 0 ? `${rs_n(ristourne / achats * 100, 2)} %` : "—");
+	const achats_gagnants = gagnants.reduce((x, g) => x + (g.achats || 0), 0);
+	const ttc_gagnants = gagnants.reduce((x, g) => x + (g.achats_ttc || 0), 0);
 	const ligne_gain = (g) => `<tr class="${g.ristourne > 0 ? "" : "zero"}">
 		<td><a href="/app/customer/${encodeURIComponent(g.client)}">${rs_e(g.nom)}</a>${g.propre ? ' <span class="rs-pastille orange">barème à lui</span>' : ""}</td>
-		<td>${rs_e(g.groupe)}</td><td>${rs_dt(g.achats)}</td><td>${rs_pc(g.taux_tranche)}</td>
-		<td><b>${rs_dt(g.ristourne, 3)}</b></td>
+		<td>${rs_e(g.groupe)}</td><td>${rs_dt(g.achats)}</td><td>${rs_dt(g.achats_ttc)}</td><td>${rs_pc(g.taux_tranche)}</td>
+		<td><b>${rs_dt(g.ristourne, 3)}</b></td><td>${rs_part(g.ristourne, g.achats)}</td><td>${rs_part(g.ristourne, g.achats_ttc)}</td>
 		<td>${g.manque == null ? '<span class="rs-pastille">dernière tranche</span>' : `encore ${rs_dt(g.manque)} → ${rs_pc(g.taux_suivant)}`}</td></tr>`;
 	$main.html(`
 		<div class="rs-intro">Le client <b>gagne</b> sa ristourne sur ses achats de l’année (bons de livraison validés, hors taxes), selon le barème de son groupe.
@@ -268,11 +274,12 @@ function rs_afficher($main, e) {
 
 		<div class="rs-bloc"><h3>Ce que chaque client a gagné en ${e.annee}</h3>
 			<div class="rs-sous">${passee ? `Versé en cagnotte le 1er janvier ${suivante}.` : `À ce jour. Ce montant deviendra sa cagnotte le 1er janvier ${suivante}.`}</div>
-			${(e.gains || []).length ? `<table class="rs-table"><thead><tr><th>Client</th><th>Groupe</th><th>Achats HT</th><th>Tranche atteinte</th><th>Ristourne gagnée</th><th>Pour passer au taux suivant</th></tr></thead>
+			${(e.gains || []).length ? `<table class="rs-table"><thead><tr><th>Client</th><th>Groupe</th><th>Achats HT</th><th>Achats TTC</th><th>Tranche atteinte</th><th>Ristourne gagnée</th><th title="Ristourne gagnée ÷ achats HT du client">% du HT</th><th title="Ristourne gagnée ÷ achats TTC du client">% du TTC</th><th>Pour passer au taux suivant</th></tr></thead>
 				<tbody>${gagnants.map(ligne_gain).join("")}</tbody>
 				<tbody class="rs-autres-lignes" style="display:none">${autres.map(ligne_gain).join("")}</tbody>
-				<tfoot><tr class="rs-total"><td>Total accordé en ${e.annee}</td><td>${rs_n(t.gagnants)} client(s)</td><td>${rs_dt(t.achats)}</td><td></td>
-					<td><b>${rs_dt(t.gagne, 3)}</b></td><td>${t.achats ? `${rs_pc(t.gagne / t.achats * 100)} des achats` : ""}</td></tr></tfoot></table>
+				<tfoot><tr class="rs-total"><td>Total accordé en ${e.annee}</td><td>${rs_n(t.gagnants)} client(s)</td><td>${rs_dt(achats_gagnants)}</td><td>${rs_dt(ttc_gagnants)}</td><td></td>
+					<td><b>${rs_dt(t.gagne, 3)}</b></td><td><b>${rs_part(t.gagne, achats_gagnants)}</b></td><td><b>${rs_part(t.gagne, ttc_gagnants)}</b></td>
+					<td>${t.achats ? `${rs_part(t.gagne, t.achats)} des ${rs_dt(t.achats)} HT achetés par les ${rs_n(t.acheteurs)} clients à barème` : ""}</td></tr></tfoot></table>
 				${autres.length ? `<div class="rs-actions"><button type="button" class="btn btn-default btn-xs rs-voir-autres">Montrer aussi les ${rs_n(autres.length)} client(s) qui n’ont encore rien gagné</button></div>` : ""}`
 				: `<div class="rs-vide">Aucun achat de client à barème en ${e.annee}.</div>`}
 		</div>
