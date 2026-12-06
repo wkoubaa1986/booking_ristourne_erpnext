@@ -389,10 +389,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const customer = data.message.customer_name;
         document.getElementById('page-title').textContent = `Fiche client – ${customer}`;
 
-        loadInfoMessage(customer);
+        loadInfoMessage(token);
 
         // log connexion (optionnel)
-        fetch(`/api/method/booking_ristourne.ristourne.log_customer_login?customer_name=${encodeURIComponent(customer)}`)
+        fetch(`/api/method/booking_ristourne.ristourne.log_customer_login?token=${encodeURIComponent(token)}`)
           .catch(()=>{});
 
         loadDashboard(token);
@@ -430,8 +430,8 @@ function showTab(tabId) {
 
 /* ---------- INFO MESSAGE ---------- */
 
-function loadInfoMessage(customerName) {
-  fetch(`/api/method/booking_ristourne.ristourne.get_info_message?customer_name=${encodeURIComponent(customerName)}`)
+function loadInfoMessage(token) {
+  fetch(`/api/method/booking_ristourne.ristourne.get_info_message?token=${encodeURIComponent(token)}`)
     .then(r => r.json())
     .then(data => {
       if (data.message && data.message.message) {

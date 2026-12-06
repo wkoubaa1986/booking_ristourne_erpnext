@@ -5,10 +5,10 @@ def yearly_generate_ristournes_job():
     """Runs every 1st January at 10:00 — creates Active Ristournes for ALL customers."""
     try:
         # Import here to avoid circular imports at bench start
-        from booking_ristourne.ristourne import generate_active_ristournes_from_previous
+        from booking_ristourne.ristourne import _generer_ristournes_actives
 
         # year=None => uses current year (N), customer=None => ALL customers, dry_run=0 => real creation
-        res = generate_active_ristournes_from_previous(
+        res = _generer_ristournes_actives(
             year=None,
             scope="customer",
             dry_run=0,

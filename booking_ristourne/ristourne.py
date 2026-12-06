@@ -479,6 +479,20 @@ def _message_otp(code: str) -> str:
     return message
 
 
+CODES_MAX = 5                 # codes de connexion par numéro…
+CODES_FENETRE = 15 * 60       # … par quart d'heure
+
+
+def _trop_de_codes(phone_number: str) -> bool:
+    """Compte les codes demandés pour ce numéro ; True au-delà de CODES_MAX par quart d'heure."""
+    cle = f"login_code_envois_{phone_number}"
+    deja = int(frappe.cache().get_value(cle) or 0)
+    if deja >= CODES_MAX:
+        return True
+    frappe.cache().set_value(cle, deja + 1, expires_in_sec=CODES_FENETRE)
+    return False
+
+
 @frappe.whitelist(allow_guest=True)
 def send_login_code(phone_number):
     """Envoie un OTP à 6 chiffres (stocké 5 minutes). 
@@ -511,6 +525,10 @@ def send_login_code(phone_number):
             "message": "Votre accès au service est désactivé. Veuillez contacter notre service commercial."
         }
 
+    # Frein par numéro : sans lui, n'importe qui fait partir des SMS en boucle vers un client (et à nos frais).
+    if _trop_de_codes(phone_number):
+        return {"status": "error", "message": "Trop de codes demandés pour ce numéro. Réessayez dans quelques minutes."}
+
     # Générer et stocker l'OTP 5 minutes
     code = f"{random.randint(100000, 999999)}"
     frappe.cache().set_value(f"login_code_{phone_number}", code, expires_in_sec=300)
@@ -524,7 +542,8 @@ def send_login_code(phone_number):
         sms_status = "sent" if ok else "failed"
 
     # Log minimal pour debug ; sans SMS (dev), le code est lisible dans logs/booking_ristourne.log
-    print(f"[OTP] phone={phone_number} code={code} sms={sms_status}")
+    # Le code n'est écrit que si aucun SMS ne part (dev) : en production il n'a rien à faire dans un journal.
+    print(f"[OTP] phone={phone_number} sms={sms_status}")
     if sms_status == "disabled":
         # warning : le niveau par défaut du logger frappe (WARNING en dev) filtre les info.
         frappe.logger("booking_ristourne", allow_site=True).warning(
@@ -606,7 +625,7 @@ def check_token_validity(token):
 
 DEFAULT_POS_PROFILE = "POS - Vente standard"
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist()
 def get_pos_profile_for_customer(customer_name):
     """
     Retourne le nom du POS Profile correspondant à la liste de prix du client.
@@ -636,7 +655,7 @@ def get_pos_profile_for_customer(customer_name):
     except Exception:
         return {"pos_profile": None}
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist()
 def ensure_pos_opening_entry(pos_profile):
     """
     S'assure qu'il existe une POS Opening Entry ouverte pour le profil demandé.
@@ -696,42 +715,9 @@ def ensure_pos_opening_entry(pos_profile):
     return {"entry": entry_name, "created": True}
 
 
-@frappe.whitelist(allow_guest=True)
-def get_catalogue_sid(token):
-    """
-    Retourne un SID de session pour l'utilisateur catalogue POS.
-    Vérifie d'abord que le token client est valide via la DB Customer.
-    """
-    CATALOGUE_USER = "catalogue.pos@aquaworld.com"
-
-    # Valider le token via la DB (custom_fiche_client_token sur Customer)
-    customer_name = frappe.db.get_value(
-        "Customer",
-        {"custom_fiche_client_token": token},
-        "name"
-    )
-    if not customer_name:
-        # Fallback: vérifier via le cache Redis
-        customer_name = frappe.cache().get_value(f"session_token_{token}")
-    if not customer_name:
-        frappe.throw("Token invalide ou expiré", frappe.AuthenticationError)
-
-    # Supprimer les anciennes sessions pour forcer une session fraîche avec les bons rôles
-    frappe.db.delete("Sessions", {"user": CATALOGUE_USER})
-    frappe.db.commit()
-
-    # Créer une nouvelle session en se connectant en tant que catalogue user
-    frappe.local.login_manager = frappe.auth.LoginManager()
-    frappe.local.login_manager.user = CATALOGUE_USER
-    frappe.local.login_manager.post_login()
-
-    sid = frappe.local.session.get("sid")
-    # Générer et persister le CSRF token pour que les requêtes POST suivantes puissent l'utiliser
-    csrf_token = frappe.generate_hash()
-    frappe.local.session.data.csrf_token = csrf_token
-    # Sauvegarder en cache Redis (la session vient d'être créée, on force la persistence)
-    frappe.cache.hset("session", sid, frappe.local.session)
-    return {"sid": sid, "csrf_token": csrf_token}
+# `get_catalogue_sid(token)` a été retirée le 06/12/2026 : avec le jeton de sa fiche, n'importe quel client recevait
+# une session du bureau de l'utilisateur du catalogue (Sales User, POS Manager). Plus rien ne l'appelait : la fiche
+# client passe par `catalogue_client`, qui ne sort jamais du jeton.
 
 
 @frappe.whitelist()
@@ -751,11 +737,20 @@ def get_user_pos_profile():
     return first or DEFAULT_POS_PROFILE
 
 
+def _client_de_la_fiche(token) -> str:
+    """Le client du jeton de la fiche (/fiche_client), sinon AuthenticationError. Les fonctions ouvertes sans
+    connexion ne reçoivent JAMAIS un nom de client : seulement ce jeton, obtenu avec le code reçu par SMS."""
+    from booking_ristourne.catalogue_client import _client_du_token
+
+    return _client_du_token(token)
+
+
 @frappe.whitelist(allow_guest=True)
-def log_customer_login(customer_name):
+def log_customer_login(token=None):
     # Même table qu'avant, mais typée « connexion » : les autres actions de la fiche s'y ajoutent (journal.py).
     from booking_ristourne import journal
 
+    customer_name = _client_de_la_fiche(token)
     journal.tracer(customer_name, journal.CONNEXION)
     frappe.db.commit()
     return {
@@ -768,8 +763,8 @@ def log_customer_login(customer_name):
 # =========================
 
 @frappe.whitelist(allow_guest=True)
-def get_info_message(customer_name):
-    
+def get_info_message(token=None):
+    customer_name = _client_de_la_fiche(token)
     customer = frappe.get_doc("Customer", customer_name)
     mois_annee = formatdate(today(), "MMMM yyyy")
     customer_price_list = customer.default_price_list
@@ -1580,7 +1575,8 @@ def _parse_phones(raw: str | None) -> list[str]:
             seen.add(s)
             out.append(s)
     return out
-@frappe.whitelist(allow_guest=True)
+
+
 def _customer_phones(customer_name: str) -> list[str]:
     row = frappe.db.get_value("Customer", customer_name, ["custom_liste_telephone"], as_dict=True)
     return _parse_phones((row or {}).get("custom_liste_telephone"))
@@ -1613,13 +1609,14 @@ def _already_exists_active_for_year(for_year: int, customer: str) -> bool:
     return False
 
 # ---------- GENERATION : crée des *Ristourne Active* si amount_prev > 0 + envoi SMS ----------
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist()
 def download_price_list_pdf(name):
     """
-    Télécharge le PDF d'un doc 'Liste prix documents' en tant qu'invité.
-    Utilisé par la fiche client Ristourne.
+    Télécharge le PDF d'un doc 'Liste prix documents' — utilisateur connecté qui a le droit de la lire.
+    (Jusqu'au 06/12/2026 : ouvert sans connexion, toutes listes confondues. La fiche client, elle, passe par
+    `catalogue_client.telecharger_liste_prix`, limitée aux listes du client du jeton.)
     """
-    frappe.local.flags.ignore_csrf = True
+    frappe.has_permission("Liste prix documents", "read", name, throw=True)
 
     if not name:
         frappe.throw(_("Nom de document manquant."))
@@ -1641,8 +1638,16 @@ def download_price_list_pdf(name):
     frappe.local.response.filecontent = pdf_data
     frappe.local.response.type = "download"
     
-@frappe.whitelist(allow_guest=True)
-def generate_active_ristournes_from_previous(
+@frappe.whitelist()
+def generate_active_ristournes_from_previous(year=None, scope="customer", dry_run=0, customer=None):
+    """Par le web : la direction seulement. (Jusqu'au 06/12/2026 : ouvert sans connexion — n'importe qui pouvait
+    créer les ristournes de l'année et faire partir les SMS.) La tâche du 1er janvier appelle `_generer_ristournes_actives`."""
+    frappe.only_for("System Manager")
+    return _generer_ristournes_actives(year=int(year) if year else None, scope=scope, dry_run=frappe.utils.cint(dry_run),
+                                       customer=customer)
+
+
+def _generer_ristournes_actives(
     year: int | None = None,
     scope: str = "customer",
     dry_run: int = 0,
