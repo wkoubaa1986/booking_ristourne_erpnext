@@ -190,6 +190,9 @@ class TestGardes(unittest.TestCase):
         for attendu in ("rs-nt-ajouter", "+ Ajouter une tranche", "p.unshift({ min: 0, max: l[0].seuil, taux: 0 })"):
             self.assertIn(attendu, js)
         self.assertNotIn("« Modifier » pour ajouter des tranches", js)
+        # « pour Taurus comment ça se fait » : un client à barème propre qui n'a encore rien gagné n'est pas caché.
+        self.assertIn("g.ristourne > 0 || g.propre", js)
+        self.assertIn("montres.map(ligne_gain)", js)
         import inspect
         source = inspect.getsource(G._gains)
         self.assertIn("sum(base_net_total), sum(base_grand_total)", source)

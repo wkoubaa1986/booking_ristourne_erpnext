@@ -257,7 +257,9 @@ function rs_afficher($main, e) {
 	const t = e.totaux || {}, suivante = e.annee + 1;
 	const part = t.cagnottes ? Math.round(t.utilise / t.cagnottes * 100) : 0;
 	const passee = e.annee < e.cette_annee, future = e.annee > e.cette_annee;
-	const gagnants = (e.gains || []).filter((g) => g.ristourne > 0), autres = (e.gains || []).filter((g) => !(g.ristourne > 0));
+	const gagnants = (e.gains || []).filter((g) => g.ristourne > 0);
+	// Un client qui a un barème à lui reste toujours visible, même à 0 : on vient de le régler, on veut voir ce qui lui manque.
+	const montres = (e.gains || []).filter((g) => g.ristourne > 0 || g.propre), autres = (e.gains || []).filter((g) => !(g.ristourne > 0 || g.propre));
 	// Part de la ristourne dans les achats du client : ce que le barème lui rend vraiment (le taux de la tranche
 	// atteinte ne porte, par tranches, que sur une partie de ses achats).
 	const rs_part = (ristourne, achats) => (achats > 0 ? `${rs_n(ristourne / achats * 100, 2)} %` : "—");
@@ -298,7 +300,7 @@ function rs_afficher($main, e) {
 		<div class="rs-bloc"><h3>Ce que chaque client a gagné en ${e.annee}</h3>
 			<div class="rs-sous">${passee ? `Versé en cagnotte le 1er janvier ${suivante}.` : `À ce jour. Ce montant deviendra sa cagnotte le 1er janvier ${suivante}.`}</div>
 			${(e.gains || []).length ? `<table class="rs-table"><thead><tr><th>Client</th><th>Groupe</th><th>Achats HT</th><th>Achats TTC</th><th>Tranche atteinte</th><th>Ristourne gagnée</th><th title="Ristourne gagnée ÷ achats HT du client">% du HT</th><th title="Ristourne gagnée ÷ achats TTC du client">% du TTC</th><th>Pour passer au taux suivant</th></tr></thead>
-				<tbody>${gagnants.map(ligne_gain).join("")}</tbody>
+				<tbody>${montres.map(ligne_gain).join("")}</tbody>
 				<tbody class="rs-autres-lignes" style="display:none">${autres.map(ligne_gain).join("")}</tbody>
 				<tfoot><tr class="rs-total"><td>Total accordé en ${e.annee}</td><td>${rs_n(t.gagnants)} client(s)</td><td>${rs_dt(achats_gagnants)}</td><td>${rs_dt(ttc_gagnants)}</td><td></td>
 					<td><b>${rs_dt(t.gagne, 3)}</b></td><td><b>${rs_part(t.gagne, achats_gagnants)}</b></td><td><b>${rs_part(t.gagne, ttc_gagnants)}</b></td>
