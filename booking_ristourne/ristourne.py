@@ -1746,7 +1746,13 @@ def _generer_ristournes_actives(
     gen_report = frappe.get_attr("booking_ristourne.ristourne.generate_ristourne_report")
     target_customers = _normalize_customers_arg(customer)
     default_company = _get_default_company()
-    sms_allowed = _sms_otp_enabled()
+    # Le message du 1er janvier se règle depuis la page Ristournes (messages_ristourne.py) : SMS oui / non, e-mail en
+    # plus, texte. Jamais réglé = comme avant (même texte, SMS si « Envoyer OTP par SMS » est coché).
+    from booking_ristourne import messages_ristourne
+
+    sms_allowed = messages_ristourne.annuel_sms_actif()
+    email_allowed = messages_ristourne.annuel_email_actif()
+    simule = messages_ristourne.simulation()                # dev : vrais numéros en base, rien ne part
 
     # Comptes liés : les achats des comptes liés sont déjà dans le calcul du compte principal — eux n'ont pas de
     # cagnotte à part (sinon la ristourne serait donnée deux fois).
@@ -1803,18 +1809,15 @@ def _generer_ristournes_actives(
                 doc.submit()
                 created += 1
 
-                # 5) SMS (optionnel)
+                # 5) SMS et e-mail (selon les réglages de la page Ristournes)
                 sms_info = None
+                email_info = None
+                msg = messages_ristourne.texte_annuel(cust, year, amount_prev) if (sms_allowed or email_allowed) else ""
                 if sms_allowed:
                     phones = _customer_phones(cust)
-                    if phones:
-                        montant_txt = _format_tnd(amount_prev)
-                        msg = (
-                            f"Bonne année {year} 🎉!\n"
-                            f"Toute l’équipe AquaWorld & Servicing vous souhaite santé et réussite.\n"
-                            f"Votre ristourne {prev_year} est de {montant_txt}. "
-                            f"Elle sera utilisable en {year} selon vos conditions."
-                        )
+                    if phones and simule:
+                        sms_info = {"phones": phones, "status": "simulated"}
+                    elif phones:
                         try:
                             ok = all(_send_sms_via_settings(p, msg) for p in phones)
                             sms_sent += 1
@@ -1824,6 +1827,9 @@ def _generer_ristournes_actives(
                             frappe.log_error(frappe.get_traceback(), "Ristourne Active SMS")
                     else:
                         sms_info = {"phones": [], "status": "no_numbers"}
+                if email_allowed:
+                    email_info = messages_ristourne.envoyer_email(
+                        cust, messages_ristourne.sujet(messages_ristourne.ANNUEL, year), msg)
 
                 details.append({
                     "customer": cust,
@@ -1831,6 +1837,7 @@ def _generer_ristournes_actives(
                     "amount_prev": amount_prev,
                     "new_name": doc.name,
                     "sms": sms_info if sms_allowed else "disabled",
+                    "email": email_info if email_allowed else "disabled",
                 })
 
             except Exception:

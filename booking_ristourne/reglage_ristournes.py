@@ -23,6 +23,7 @@ from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
 from booking_ristourne import comptes_lies
+from booking_ristourne import messages_ristourne as M
 from booking_ristourne import ristourne as R
 
 BAREME = "Ristourne"
@@ -256,6 +257,61 @@ def _familles() -> list[dict]:
                   key=lambda f: f["nom"])
 
 
+def _palier_proche() -> dict | None:
+    """Le troisième message, « palier presque atteint » : il appartient aux relances des pros de customization_app
+    (réglé dans Clients B2B). La page le montre et y renvoie ; None si cette application n'est pas là."""
+    try:
+        from customization_app import modeles_sms, relances_pro
+
+        cfg = relances_pro.reglages()
+        return {"actif": bool(cint(cfg.get("actif")) and cint(cfg.get("palier_actif"))), "part": flt(cfg.get("palier_part")),
+                "attente": relances_pro.pas_commence(cfg, nowdate()), "texte": modeles_sms.textes().get("pro_palier") or ""}
+    except Exception:
+        return None
+
+
+def _exemple(gains: list[dict], annee: int) -> dict:
+    """De quoi montrer chaque message avec de vrais chiffres : le premier gagnant de l'année, sinon un exemple."""
+    g = next((x for x in gains if x["ristourne"] > 0), None)
+    return {"client": g["client"] if g else None,
+            "annuel": {"nom_client": g["nom"] if g else "STE EXEMPLE", "annee": annee + 1, "annee_precedente": annee,
+                       "montant": R._format_tnd(g["ristourne"] if g else 1250), "lien_fiche": M.lien_fiche(),
+                       "signature": M.signature()}}
+
+
+def _valeurs_exemple(quoi: str, gains: list[dict], annee: int) -> dict:
+    ex = _exemple(gains, annee)
+    if quoi == M.ANNUEL:
+        return ex["annuel"]
+    if ex["client"]:
+        return M.valeurs_situation(ex["client"])
+    return {"nom_client": "STE EXEMPLE", "annee": annee, "annee_suivante": annee + 1, "achats": "42 500", "ristourne": "850,000",
+            "taux": "2", "manque": "7 500", "taux_suivant": "3", "disponible": "120,000", "lien_fiche": M.lien_fiche(),
+            "signature": M.signature()}
+
+
+def _messages(gains: list[dict], annee: int) -> dict:
+    """Le bloc « Messages aux clients » : ce qui part, quand, à qui, avec quel texte."""
+    gagnants = [g for g in gains if g["ristourne"] > 0]
+    choix = (M._valeur("rist_annuel_sms") or "").strip()
+    textes = {}
+    for quoi in (M.ANNUEL, M.SITUATION):
+        modele = M.modele(quoi)
+        rendu = M.rendre(modele, _valeurs_exemple(quoi, gains, annee))
+        textes[quoi] = {"texte": modele, "defaut": M.DEFAUTS[quoi], "modifie": modele != M.DEFAUTS[quoi],
+                        "balises": M.BALISES[quoi], "exemple": rendu, "analyse": M.analyser(rendu)}
+    return {
+        "simulation": M.simulation(),
+        "annuel": dict(textes[M.ANNUEL], sms=M.annuel_sms_actif(), sms_regle=choix in ("Oui", "Non"),
+                       email=M.annuel_email_actif(), annee_envoi=annee + 1, gagnants=len(gagnants),
+                       montant=round(sum(g["ristourne"] for g in gagnants), 3),
+                       avec_numero=sum(1 for g in gagnants if R._customer_phones(g["client"])),
+                       avec_email=sum(1 for g in gagnants if M.adresse_email(g["client"]))),
+        "situation": textes[M.SITUATION],
+        "palier": _palier_proche(),
+    }
+
+
 @frappe.whitelist()
 def etat(annee=None) -> dict:
     """Tout ce que la page affiche pour une année."""
@@ -288,7 +344,7 @@ def etat(annee=None) -> dict:
         "baremes": baremes, "groupes_sans_bareme": sorted(sans),
         "a_reconduire": [b["nom"] for b in baremes if not any(
             (s["client"], s["groupe"]) == (b["client"], b["groupe"]) for s in suivants)],
-        "gains": gains, "cagnottes": cagnottes, "familles": _familles(),
+        "gains": gains, "cagnottes": cagnottes, "familles": _familles(), "messages": _messages(gains, annee),
         "totaux": {"achats": round(sum(g["achats"] for g in gains), 3),
                    "achats_ttc": round(sum(g["achats_ttc"] for g in gains), 3), "gagne": round(sum(g["ristourne"] for g in gains), 3),
                    "gagnants": sum(1 for g in gains if g["ristourne"] > 0), "acheteurs": len(gains),
@@ -441,3 +497,100 @@ def reconduire(annee) -> dict:
         doc.submit()
         faits.append(doc.name)
     return {"annee": annee + 1, "crees": faits}
+
+
+# ---------------------------------------------------------------------------
+# Messages aux clients (SMS / e-mail) — messages_ristourne.py
+# ---------------------------------------------------------------------------
+
+TEXTE_MAX = 1000
+
+
+def _texte(v) -> str:
+    texte = "\n".join(l.rstrip() for l in str(v or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")).strip()
+    if len(texte) > TEXTE_MAX:
+        frappe.throw(_("Ce texte est trop long ({0} caractères, {1} au plus).").format(len(texte), TEXTE_MAX))
+    return texte
+
+
+@frappe.whitelist(methods=["POST"])
+def apercu_message(quoi: str, texte: str | None = None, annee=None) -> dict:
+    """Ce que donnerait `texte` (en cours de saisie) pour le client d'exemple : le message rendu et son coût en SMS.
+    N'enregistre rien, n'envoie rien."""
+    _garde(ecrire=True)
+    if quoi not in M.CHAMPS:
+        frappe.throw(_("Message inconnu."))
+    annee = cint(annee) or getdate(nowdate()).year
+    modele = _texte(texte) or M.DEFAUTS[quoi]
+    rendu = M.rendre(modele, _valeurs_exemple(quoi, _gains(annee, _baremes(annee)), annee))
+    return {"exemple": rendu, "analyse": M.analyser(rendu)}
+
+
+@frappe.whitelist(methods=["POST"])
+def regler_messages(valeurs) -> dict:
+    """Enregistre le réglage des messages. Un texte vide, ou égal au texte d'origine, n'est pas gardé : le message
+    suit alors le texte d'origine."""
+    _garde(ecrire=True)
+    if isinstance(valeurs, str):
+        valeurs = frappe.parse_json(valeurs)
+    change = []
+    def poser(champ, valeur, dit):
+        if (frappe.db.get_single_value(M.REGLAGE, champ) or "") in (valeur, str(valeur)):
+            return
+        frappe.db.set_single_value(M.REGLAGE, champ, valeur)
+        change.append(dit)
+    if "annuel_sms" in valeurs:
+        oui = cint(valeurs["annuel_sms"])
+        poser("rist_annuel_sms", "Oui" if oui else "Non", "SMS du 1er janvier : %s" % ("oui" if oui else "non"))
+    if "annuel_email" in valeurs:
+        oui = cint(valeurs["annuel_email"])
+        if cint(frappe.db.get_single_value(M.REGLAGE, "rist_annuel_email")) != (1 if oui else 0):
+            frappe.db.set_single_value(M.REGLAGE, "rist_annuel_email", 1 if oui else 0)
+            change.append("e-mail du 1er janvier : %s" % ("oui" if oui else "non"))
+    for quoi, cle, nom in ((M.ANNUEL, "annuel_texte", "texte du 1er janvier"), (M.SITUATION, "situation_texte", "texte « situation à ce jour »")):
+        if cle in valeurs:
+            texte = _texte(valeurs[cle])
+            poser(M.CHAMPS[quoi], "" if texte == M.DEFAUTS[quoi] else texte, "%s modifié" % nom)
+    if change:
+        frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": M.REGLAGE,
+                        "reference_name": M.REGLAGE, "content": "Messages de ristourne réglés depuis la page Ristournes : "
+                        + " ; ".join(change) + "."}).insert(ignore_permissions=True)
+    return {"change": change}
+
+
+@frappe.whitelist()
+def situation_client(client: str) -> dict:
+    """Avant d'envoyer « sa situation à ce jour » à un client : le message tel qu'il partirait, et vers où."""
+    _garde(ecrire=True)
+    if not frappe.db.exists("Customer", client):
+        frappe.throw(_("Client introuvable."))
+    texte = M.texte_situation(client)
+    return {"client": client, "nom": M._nom(client), "texte": texte, "analyse": M.analyser(texte),
+            "numeros": R._customer_phones(client), "email": M.adresse_email(client), "refus_sms": M.refuse_les_sms(client),
+            "simulation": M.simulation()}
+
+
+@frappe.whitelist(methods=["POST"])
+def envoyer_situation(client: str, texte: str, sms=0, email=0) -> dict:
+    """Envoie au client le message qu'on vient de relire (jamais automatique). Trace sur sa fiche."""
+    _garde(ecrire=True)
+    if not frappe.db.exists("Customer", client):
+        frappe.throw(_("Client introuvable."))
+    texte = _texte(texte)
+    if not texte:
+        frappe.throw(_("Le message est vide."))
+    if not (cint(sms) or cint(email)):
+        frappe.throw(_("Choisissez SMS, e-mail, ou les deux."))
+    out = {"sms": M.envoyer_sms(client, texte) if cint(sms) else None,
+           "email": M.envoyer_email(client, M.sujet(M.SITUATION), texte) if cint(email) else None}
+    dits = ["%s : %s" % (nom, out[cle]["etat"]) for cle, nom in (("sms", "SMS"), ("email", "e-mail")) if out[cle]]
+    out["resume"] = " · ".join(dits)
+    out["parti"] = any(M.parti(out[cle]) for cle in ("sms", "email"))
+    if out["parti"] and not M.simulation():
+        try:
+            frappe.get_doc("Customer", client).add_comment(
+                "Comment", "Ristourne — situation à ce jour envoyée (%s) :<br>%s"
+                % (frappe.utils.escape_html(out["resume"]), frappe.utils.escape_html(texte).replace("\n", "<br>")))
+        except Exception:
+            frappe.log_error(title="Ristourne — trace du message impossible", message=frappe.get_traceback())
+    return out

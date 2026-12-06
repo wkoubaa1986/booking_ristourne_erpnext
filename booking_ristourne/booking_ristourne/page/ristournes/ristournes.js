@@ -78,6 +78,11 @@ function rs_style() {
 		.rs-pastille { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #dcfce7; color: #14532d; }
 		.rs-pastille.gris { background: #f1f5f9; color: #475569; } .rs-pastille.orange { background: #ffedd5; color: #7c2d12; }
 		.rs-vide { color: var(--text-muted); font-size: 13.5px; padding: 6px 0; }
+		.rs-msg { white-space: pre-wrap; background: var(--bg-light-gray, #f8fafc); border: 1px solid var(--border-color, #e5e7eb); border-radius: 10px; padding: 9px 11px; font-size: 13px; line-height: 1.45; margin: 8px 0 4px; word-break: break-word; }
+		.rs-cout { font-size: 12px; color: var(--text-muted); } .rs-cout.cher { color: #b45309; }
+		.rs-canaux { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; font-size: 13px; align-items: center; }
+		.rs-message { margin-left: 6px; text-decoration: none; opacity: .75; } .rs-message:hover { opacity: 1; }
+		.rs-balises code { cursor: pointer; margin: 0 4px 4px 0; display: inline-block; }
 		@media (max-width: 900px) { .rs-tuiles { grid-template-columns: repeat(2, 1fr); } .rs-baremes { grid-template-columns: 1fr; } }
 	</style>`).appendTo(document.head);
 }
@@ -303,6 +308,149 @@ function rs_lier($main) {
 	d.show();
 }
 
+/* ── Messages aux clients (SMS / e-mail) — booking_ristourne.messages_ristourne ────────────────────────────────── */
+
+const RS_GSM = "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà^{}\\[~]|€";
+
+/** Le même compte que le serveur : un caractère hors alphabet SMS (émoji, ’, ê…) fait compter par 67 au lieu de 153. */
+function rs_analyser(texte) {
+	const lettres = Array.from(texte || ""), hors = [...new Set(lettres.filter((c) => !RS_GSM.includes(c)))].sort();
+	const n = (texte || "").length;
+	const sms = !n ? 0 : hors.length ? (n <= 70 ? 1 : Math.ceil(n / 67)) : (n <= 160 ? 1 : Math.ceil(n / 153));
+	return { caracteres: n, sms, hors_gsm: hors.join("") };
+}
+
+function rs_cout(a) {
+	a = a || {};
+	return `<span class="rs-cout ${a.hors_gsm ? "cher" : ""}">${rs_n(a.caracteres)} caractères = <b>${rs_n(a.sms)} SMS</b> par numéro${a.hors_gsm
+		? ` — ces caractères coûtent plus cher par SMS : ${rs_e(Array.from(a.hors_gsm).join(" "))}` : ""}</span>`;
+}
+
+const rs_oui_non = (oui) => `<span class="rs-pastille ${oui ? "" : "gris"}">${oui ? "Oui" : "Non"}</span>`;
+
+function rs_bloc_messages(e) {
+	const m = e.messages;
+	if (!m) return "";
+	const a = m.annuel, s = m.situation, p = m.palier, passee = e.annee < e.cette_annee;
+	const regler = (quoi, libelle) => (e.peut_regler ? `<div class="rs-actions"><button type="button" class="btn btn-default btn-xs rs-regler-message" data-quoi="${quoi}">${libelle}</button></div>` : "");
+	return `<div class="rs-bloc rs-messages"><h3>Messages aux clients (SMS / e-mail)</h3>
+		<div class="rs-sous">Ce que les clients reçoivent au sujet de leur ristourne, et quand.${m.simulation
+			? ' <span class="rs-pastille orange">Copie de test : rien ne part vraiment, les envois sont simulés</span>' : ""}</div>
+		<div class="rs-baremes">
+			<div class="rs-bareme"><h4><span>1er janvier : annonce de la cagnotte</span><span class="rs-pastille">Automatique</span></h4>
+				<div class="qui">Le 1er janvier ${a.annee_envoi}, chaque client qui a gagné une ristourne en ${e.annee} reçoit ce message, quand sa cagnotte est créée.</div>
+				<div class="rs-canaux">SMS ${rs_oui_non(a.sms)} E-mail ${rs_oui_non(a.email)}</div>
+				${passee ? "" : `<div style="font-size:13px">À ce jour : <b>${rs_n(a.gagnants)} client(s)</b>, ${rs_dt(a.montant, 3)} —
+					${rs_n(a.avec_numero)} ont un numéro, ${rs_n(a.avec_email)} ont un e-mail.</div>`}
+				<div class="rs-msg">${rs_e(a.exemple)}</div>${rs_cout(a.analyse)}
+				${regler("annuel", "Régler")}
+			</div>
+			<div class="rs-bareme"><h4><span>Sa situation à ce jour</span><span class="rs-pastille gris">À la demande</span></h4>
+				<div class="qui">Où en est le client : ses achats, sa ristourne gagnée, ce qui lui manque pour le taux suivant, ce qui est disponible.
+					Jamais envoyé tout seul : cliquez sur <b>✉</b> à côté d’un client dans le tableau des gains, relisez, envoyez.</div>
+				<div class="rs-msg">${rs_e(s.exemple)}</div>${rs_cout(s.analyse)}
+				${regler("situation", "Régler le texte")}
+			</div>
+			${p ? `<div class="rs-bareme"><h4><span>Palier presque atteint</span><span class="rs-pastille ${p.actif ? "" : "gris"}">${p.actif ? "Automatique" : "Éteint"}</span></h4>
+				<div class="qui">Quand il manque peu au client pour passer au taux suivant (moins de ${rs_n(p.part)} % du seuil), une fois par palier et par année.
+					Il fait partie des relances des pros.${p.attente ? ` <b>${rs_e(p.attente)}</b>` : ""}</div>
+				<div class="rs-msg">${rs_e(p.texte)}</div>
+				${e.peut_regler ? `<div class="rs-actions"><a class="btn btn-default btn-xs" href="/app/clients-b2b">Régler dans Clients B2B</a>
+					<a class="btn btn-default btn-xs" href="/app/config-modeles-sms">Modifier le texte</a></div>` : ""}
+			</div>` : ""}
+		</div></div>`;
+}
+
+/** Régler un message : SMS / e-mail (annonce du 1er janvier seulement) et son texte, avec l’aperçu en direct. */
+function rs_regler_message($main, e, quoi) {
+	const m = e.messages[quoi], annuel = quoi === "annuel";
+	const d = new frappe.ui.Dialog({
+		title: annuel ? "Annonce du 1er janvier" : "Texte de « Sa situation à ce jour »",
+		fields: [
+			...(annuel ? [
+				{ fieldname: "sms", fieldtype: "Check", label: "Envoyer par SMS", default: m.sms ? 1 : 0,
+					description: m.sms_regle ? "" : "Jamais réglé ici : suit pour l’instant la case « Envoyer OTP par SMS » des réglages AquaWorld." },
+				{ fieldname: "email", fieldtype: "Check", label: "Envoyer aussi par e-mail", default: m.email ? 1 : 0,
+					description: `Aux clients dont la fiche porte un e-mail (${rs_n(m.avec_email)} sur ${rs_n(m.gagnants)} à ce jour).` },
+			] : []),
+			{ fieldname: "texte", fieldtype: "Small Text", label: "Texte du message", default: m.texte },
+			{ fieldtype: "HTML", fieldname: "aide" },
+		],
+		primary_action_label: "Enregistrer",
+		primary_action: (v) => {
+			const valeurs = { [quoi + "_texte"]: v.texte || "" };
+			if (annuel && cint(v.sms) !== (m.sms ? 1 : 0)) valeurs.annuel_sms = cint(v.sms);
+			if (annuel && cint(v.email) !== (m.email ? 1 : 0)) valeurs.annuel_email = cint(v.email);
+			frappe.call({ method: RS_API + ".regler_messages", type: "POST", args: { valeurs }, freeze: true }).then((r) => {
+				d.hide();
+				frappe.show_alert({ message: ((r.message || {}).change || []).length ? "Réglage enregistré." : "Rien n’a changé.", indicator: "green" });
+				rs_charger($main);
+			});
+		},
+	});
+	const $aide = d.fields_dict.aide.$wrapper, $texte = d.fields_dict.texte.$input.attr("rows", 7);
+	$aide.html(`<div class="rs-balises" style="font-size:12.5px">Mots remplacés à l’envoi (cliquez pour l’ajouter) :<br>
+			${m.balises.split(" ").map((b) => `<code>${rs_e(b)}</code>`).join("")}</div>
+		<div class="text-muted" style="font-size:12.5px;margin-top:4px">Une ligne dont un mot n’a pas de valeur pour le client n’est pas envoyée.</div>
+		<div style="font-size:12.5px;font-weight:600;margin-top:10px">Ce que recevra le client (exemple)</div>
+		<div class="rs-msg rs-apercu">${rs_e(m.exemple)}</div><div class="rs-apercu-cout">${rs_cout(m.analyse)}</div>
+		<div class="rs-actions"><button type="button" class="btn btn-default btn-xs rs-origine">Revenir au texte d’origine</button></div>`);
+	let dernier = 0;
+	const apercu = frappe.utils.debounce(() => {
+		const moi = ++dernier;
+		frappe.call({ method: RS_API + ".apercu_message", type: "POST", args: { quoi, texte: $texte.val(), annee: e.annee } }).then((r) => {
+			if (moi !== dernier || !r.message) return;
+			$aide.find(".rs-apercu").text(r.message.exemple);
+			$aide.find(".rs-apercu-cout").html(rs_cout(r.message.analyse));
+		});
+	}, 350);
+	$texte.on("input", apercu);
+	$aide.on("click", ".rs-balises code", (ev) => {
+		const el = $texte.get(0), b = $(ev.currentTarget).text(), debut = el.selectionStart == null ? el.value.length : el.selectionStart;
+		el.value = el.value.slice(0, debut) + b + el.value.slice(el.selectionEnd == null ? debut : el.selectionEnd);
+		d.set_value("texte", el.value); el.focus(); apercu();
+	});
+	$aide.on("click", ".rs-origine", () => { d.set_value("texte", m.defaut); $texte.val(m.defaut); apercu(); });
+	d.show();
+}
+
+/** Envoyer à UN client sa situation à ce jour : le message est montré tel qu’il partira, on peut le retoucher. */
+function rs_envoyer_situation(client) {
+	frappe.call({ method: RS_API + ".situation_client", args: { client }, freeze: true }).then((r) => {
+		const s = r.message;
+		if (!s) return;
+		const d = new frappe.ui.Dialog({
+			title: `Message à ${s.nom}`,
+			fields: [
+				{ fieldtype: "HTML", fieldname: "tete" },
+				{ fieldname: "texte", fieldtype: "Small Text", label: "Message (vous pouvez le retoucher)", default: s.texte },
+				{ fieldtype: "HTML", fieldname: "cout" },
+				{ fieldname: "sms", fieldtype: "Check", label: "Par SMS", default: s.numeros.length && !s.refus_sms ? 1 : 0, read_only: s.numeros.length ? 0 : 1,
+					description: s.numeros.length ? `${s.numeros.length} numéro(s) : ${s.numeros.join(", ")}` : "Pas de numéro sur sa fiche (« Liste Telephone »)." },
+				{ fieldname: "email", fieldtype: "Check", label: "Par e-mail", default: 0, read_only: s.email ? 0 : 1,
+					description: s.email ? s.email : "Pas d’e-mail sur sa fiche." },
+			],
+			primary_action_label: "Envoyer",
+			primary_action: (v) => {
+				if (!cint(v.sms) && !cint(v.email)) { frappe.msgprint("Cochez SMS, e-mail, ou les deux."); return; }
+				frappe.call({ method: RS_API + ".envoyer_situation", type: "POST", freeze: true,
+					args: { client, texte: v.texte || "", sms: cint(v.sms), email: cint(v.email) } }).then((x) => {
+					const o = x.message || {};
+					d.hide();
+					frappe.msgprint({ title: o.parti ? "Message envoyé" : "Message non envoyé", indicator: o.parti ? "green" : "orange", message: rs_e(o.resume || "") });
+				});
+			},
+		});
+		d.fields_dict.tete.$wrapper.html(`${s.simulation ? '<div class="rs-alerte" style="margin-top:0">Copie de test : rien ne partira vraiment, l’envoi sera simulé.</div>' : ""}
+			${s.refus_sms ? '<div class="rs-alerte" style="margin-top:0">Ce client a dit <b>non aux SMS</b> de relance : la case SMS n’est pas cochée.</div>' : ""}`);
+		const $texte = d.fields_dict.texte.$input.attr("rows", 8), $cout = d.fields_dict.cout.$wrapper;
+		const compter = () => $cout.html(rs_cout(rs_analyser($texte.val())));
+		$texte.on("input", compter);
+		$cout.html(rs_cout(s.analyse));                       // à l’ouverture la case n’est pas encore remplie : le compte du serveur
+		d.show();
+	});
+}
+
 function rs_afficher($main, e) {
 	const t = e.totaux || {}, suivante = e.annee + 1;
 	const part = t.cagnottes ? Math.round(t.utilise / t.cagnottes * 100) : 0;
@@ -318,8 +466,10 @@ function rs_afficher($main, e) {
 	// Comptes liés : la ligne est celle du compte principal, achats et cagnotte de tous ses comptes réunis.
 	const rs_lies = (comptes) => ((comptes || []).length
 		? ` <span class="rs-pastille" title="${rs_e("Compté avec : " + comptes.join(", "))}">+ ${comptes.length} compte(s) lié(s)</span>` : "");
+	const peut_ecrire = e.peut_regler && e.annee === e.cette_annee && e.messages;      // « à ce jour » = l’année en cours
 	const ligne_gain = (g) => `<tr class="${g.ristourne > 0 ? "" : "zero"}">
-		<td><a href="/app/customer/${encodeURIComponent(g.client)}">${rs_e(g.nom)}</a>${g.propre ? ' <span class="rs-pastille orange">barème à lui</span>' : ""}${rs_lies(g.comptes)}</td>
+		<td><a href="/app/customer/${encodeURIComponent(g.client)}">${rs_e(g.nom)}</a>${g.propre ? ' <span class="rs-pastille orange">barème à lui</span>' : ""}${rs_lies(g.comptes)}${peut_ecrire
+			? `<a href="#" class="rs-message" data-client="${rs_e(g.client)}" title="Lui envoyer sa situation à ce jour (SMS / e-mail)">✉</a>` : ""}</td>
 		<td>${rs_e(g.groupe)}</td><td>${rs_dt(g.achats)}</td><td>${rs_dt(g.achats_ttc)}</td><td>${rs_pc(g.taux_tranche)}</td>
 		<td><b>${rs_dt(g.ristourne, 3)}</b></td><td>${rs_part(g.ristourne, g.achats)}</td><td>${rs_part(g.ristourne, g.achats_ttc)}</td>
 		<td>${g.manque == null ? '<span class="rs-pastille">dernière tranche</span>' : `encore ${rs_dt(g.manque)} → ${rs_pc(g.taux_suivant)}`}</td></tr>`;
@@ -361,6 +511,8 @@ function rs_afficher($main, e) {
 			${e.peut_regler ? '<div class="rs-actions"><button type="button" class="btn btn-default btn-sm rs-lier">+ Lier des comptes</button></div>' : ""}
 		</div>
 
+		${rs_bloc_messages(e)}
+
 		<div class="rs-bloc"><h3>Ce que chaque client a gagné en ${e.annee}</h3>
 			<div class="rs-sous">${passee ? `Versé en cagnotte le 1er janvier ${suivante}.` : `À ce jour. Ce montant deviendra sa cagnotte le 1er janvier ${suivante}.`}</div>
 			${(e.gains || []).length ? `<table class="rs-table"><thead><tr><th>Client</th><th>Groupe</th><th>Achats HT</th><th>Achats TTC</th><th>Tranche atteinte</th><th>Ristourne gagnée</th><th title="Ristourne gagnée ÷ achats HT du client">% du HT</th><th title="Ristourne gagnée ÷ achats TTC du client">% du TTC</th><th>Pour passer au taux suivant</th></tr></thead>
@@ -387,7 +539,8 @@ function rs_afficher($main, e) {
 				: `<div class="rs-vide">Aucune cagnotte en ${e.annee}.${future ? ` Elles seront créées le 1er janvier ${e.annee}, à partir de ce que chacun a gagné en ${e.annee - 1}.` : ""}</div>`}
 		</div>`);
 
-	$main.find(".rs-bareme").each((_, el) => {
+	// [data-bareme] : les cartes des messages ont la même allure mais ne sont pas des barèmes.
+	$main.find(".rs-bareme[data-bareme]").each((_, el) => {
 		const $carte = $(el), b = (e.baremes || []).find((x) => x.name === $carte.data("bareme"));
 		rs_simuler($carte, b.paliers, b.mode);
 		$carte.on("input", ".rs-montant", () => $carte.hasClass("edition")
@@ -398,6 +551,8 @@ function rs_afficher($main, e) {
 		.on("click.rs", ".rs-annee", (ev) => rs_charger($main, cint($(ev.currentTarget).data("annee"))))
 		.on("click.rs", ".rs-nouveau", () => rs_nouveau($main, e))
 		.on("click.rs", ".rs-lier", () => rs_lier($main))
+		.on("click.rs", ".rs-regler-message", (ev) => rs_regler_message($main, e, $(ev.currentTarget).data("quoi")))
+		.on("click.rs", ".rs-message", (ev) => { ev.preventDefault(); rs_envoyer_situation($(ev.currentTarget).data("client")); })
 		.on("click.rs", ".rs-delier", (ev) => {
 			ev.preventDefault();
 			const d = $(ev.currentTarget).data();
