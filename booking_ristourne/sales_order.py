@@ -77,7 +77,12 @@ def _find_active_n1(customer: str, as_of: Optional[str], company: Optional[str] 
     Trouve l'active N-1 par client + date; filtre par company si fournie.
     """
     as_of = as_of or nowdate()
-    filters = {"customer": customer, "valid_from": ["<=", as_of], "valid_to": [">=", as_of]}
+    # Comptes liés (comptes_lies.py) : UNE cagnotte commune. On additionne les cagnottes de tous les comptes
+    # (celle du compte principal, et celles que les comptes liés avaient déjà avant la liaison).
+    from booking_ristourne import comptes_lies
+
+    comptes = comptes_lies.membres(customer) or [customer]
+    filters = {"customer": ["in", comptes], "docstatus": 1, "valid_from": ["<=", as_of], "valid_to": [">=", as_of]}
     if company:
         filters["company"] = company
     rows = frappe.get_all(
@@ -85,9 +90,17 @@ def _find_active_n1(customer: str, as_of: Optional[str], company: Optional[str] 
         filters=filters,
         fields=_get_active_fields(),
         order_by="valid_from desc",
-        limit_page_length=1,
+        limit_page_length=0 if len(comptes) > 1 else 1,
     )
-    return rows[0] if rows else None
+    if not rows:
+        return None
+    if len(comptes) == 1:
+        return rows[0]
+    commune = dict(next((r for r in rows if r.get("customer") == comptes[0]), rows[0]))
+    commune[ACTIVE_TOTAL_FIELD] = sum(_get_active_total(r) for r in rows)
+    commune["valid_from"] = min(r.get("valid_from") for r in rows)
+    commune["customer"] = comptes[0]
+    return commune
 
 def _sum_used_for_window(customer: str, company: Optional[str],
                          start_date: Optional[str], end_date: Optional[str]) -> float:
@@ -102,8 +115,12 @@ def _sum_used_for_window(customer: str, company: Optional[str],
     start_dt = f"{start_date} 00:00:00" if start_date else None
     end_dt   = f"{end_date} 23:59:59" if end_date   else None
 
-    where = ["docstatus = 1", "customer = %s"]
-    vals  = [customer]
+    # Comptes liés : ce que CHACUN des comptes a pris baisse la cagnotte commune.
+    from booking_ristourne import comptes_lies
+
+    comptes = comptes_lies.membres(customer) or [customer]
+    where = ["docstatus = 1", "customer IN %s"]
+    vals  = [tuple(comptes)]
 
     if company:
         where.append("company = %s")

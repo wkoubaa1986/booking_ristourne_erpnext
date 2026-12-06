@@ -47,6 +47,10 @@ def find_applicable_ristourne(customer, on_date=None):
     dernier modifié qui gagnait. Créer le barème 2027 en décembre aurait vidé la fiche des clients (période 2027,
     aucune vente) et fait calculer leur ristourne 2026 avec le barème 2027."""
     jour = getdate(on_date or today())
+    # Comptes liés (comptes_lies.py) : le barème est celui du compte principal.
+    from booking_ristourne import comptes_lies
+
+    customer = comptes_lies.principal(customer)
     group = frappe.db.get_value("Customer", customer, "customer_group")
     if group is None and not frappe.db.exists("Customer", customer):
         frappe.throw(_("Client introuvable : {0}").format(customer), frappe.DoesNotExistError)
@@ -63,14 +67,30 @@ def find_applicable_ristourne(customer, on_date=None):
     return None
 
 def get_delivery_notes_in_ristourne_period(customer, valid_from, valid_until):
+    """Les bons de livraison validés de la période — du client ET des comptes liés au sien (comptes_lies.py) :
+    leurs achats sont additionnés pour la ristourne."""
+    from booking_ristourne import comptes_lies
+
+    comptes = tuple(comptes_lies.membres(customer)) or (customer,)
     result = frappe.db.sql("""
         SELECT name, posting_date, base_net_total
         FROM `tabDelivery Note`
         WHERE docstatus = 1
-          AND customer = %s
+          AND customer IN %s
           AND posting_date BETWEEN %s AND %s
-    """, (customer, valid_from, valid_until), as_dict=True)
+    """, (comptes, valid_from, valid_until), as_dict=True)
     return result
+
+
+def _autres_comptes(customer) -> list[str]:
+    """Les noms des autres comptes comptés avec ce client (pour le dire sur sa fiche). Vide sans liaison."""
+    from booking_ristourne import comptes_lies
+
+    autres = [c for c in comptes_lies.membres(customer) if c != customer]
+    if not autres:
+        return []
+    noms = dict(frappe.get_all("Customer", filters={"name": ["in", autres]}, fields=["name", "customer_name"], as_list=True))
+    return [noms.get(c) or c for c in autres]
 
 def generate_month_list(start_date, end_date):
     months = []
@@ -193,6 +213,7 @@ def generate_ristourne_report(customer, on_date=None):
             "ristourne": 0,
             "ristourne_name": None,
             "paliers": [],
+            "comptes_lies": _autres_comptes(customer),
             "has_ristourne": False
         }
     
@@ -224,6 +245,7 @@ def generate_ristourne_report(customer, on_date=None):
         "ristourne_name": ristourne.get("name"),
         "paliers": palier_results,
         "mode": mode,
+        "comptes_lies": _autres_comptes(customer),
         "has_ristourne": True
     }
 
@@ -1726,10 +1748,21 @@ def _generer_ristournes_actives(
     default_company = _get_default_company()
     sms_allowed = _sms_otp_enabled()
 
+    # Comptes liés : les achats des comptes liés sont déjà dans le calcul du compte principal — eux n'ont pas de
+    # cagnotte à part (sinon la ristourne serait donnée deux fois).
+    from booking_ristourne import comptes_lies
+
+    lies = comptes_lies.carte()
+
     if scope in ("customer", "both"):
         batch_count = 0
         for cust in iter_customers(page_size=5000, only=target_customers):
             try:
+                if lies.get(cust) and lies[cust] != cust:
+                    skipped += 1
+                    details.append({"customer": cust, "action": "skip", "reason": "compte_lie", "principal": lies[cust]})
+                    continue
+
                 # 1) Paliers via report — ceux du barème de l'année N-1 : c'est sous ce barème que le client a
                 #    acheté, pas sous celui de l'année qui commence (06/12/2026).
                 report = gen_report(cust, on_date=_y_bounds(prev_year)[1])
@@ -1854,8 +1887,12 @@ def get_customer_ristourne_status(customer: str) -> dict:
     # -------------------------
     # 1) Ristourne Active (valide aujourd'hui)
     # -------------------------
+    # Comptes liés (comptes_lies.py) : une cagnotte COMMUNE — celles de tous les comptes, moins ce que chacun a pris.
+    from booking_ristourne import comptes_lies
+
+    comptes = comptes_lies.membres(customer) or [customer]
     active_filters = {
-        "customer": customer,
+        "customer": ["in", comptes],
         "docstatus": 1,
         "valid_from": ["<=", today],
         "valid_to": [">=", today],
@@ -1866,8 +1903,8 @@ def get_customer_ristourne_status(customer: str) -> dict:
         "Ristourne Active",
         filters=active_filters,
         fields=["name", "annual_amount", "valid_from", "valid_to"],
-        order_by="valid_from desc",
-        limit_page_length=1,
+        order_by="valid_from asc",
+        limit_page_length=0 if len(comptes) > 1 else 1,
     )
 
     if not active_rows:
@@ -1886,7 +1923,7 @@ def get_customer_ristourne_status(customer: str) -> dict:
         }
 
     active = active_rows[0]
-    annual_amount = flt(active.get("annual_amount") or 0)
+    annual_amount = sum(flt(a.get("annual_amount") or 0) for a in active_rows)
 
     # Période prise en compte (jan1..today) MAIS bornée par valid_from/valid_to
     vf = getdate(active.get("valid_from")) if active.get("valid_from") else jan1
@@ -1902,7 +1939,7 @@ def get_customer_ristourne_status(customer: str) -> dict:
     # 2) Ristourne Used (somme sur la période)
     # -------------------------
     used_filters = {
-        "customer": customer,
+        "customer": ["in", comptes],
         "docstatus": 1,
         "posting_date": ["between", [period_start, period_end]],
     }

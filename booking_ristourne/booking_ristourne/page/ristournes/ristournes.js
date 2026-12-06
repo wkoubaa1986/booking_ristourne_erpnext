@@ -264,6 +264,27 @@ function rs_nouveau($main, e) {
 	exemple();
 }
 
+/** Lier un compte à un compte principal : achats additionnés, cagnotte commune (booking_ristourne.comptes_lies). */
+function rs_lier($main) {
+	const d = new frappe.ui.Dialog({
+		title: "Lier des comptes pour la ristourne",
+		fields: [
+			{ fieldname: "principal", fieldtype: "Link", options: "Customer", label: "Compte principal", reqd: 1,
+				description: "Celui qui porte le barème et la cagnotte." },
+			{ fieldname: "compte", fieldtype: "Link", options: "Customer", label: "Compte à compter avec lui", reqd: 1,
+				description: "Ses achats s’ajoutent à ceux du compte principal. Pour un troisième compte, recommencez avec le même compte principal." },
+			{ fieldtype: "HTML", options: `<div class="text-muted" style="font-size:13px">Dès la liaison, les achats de l’année en cours des deux comptes sont additionnés,
+				et leurs cagnottes de l’année ne font plus qu’une.</div>` },
+		],
+		primary_action_label: "Lier",
+		primary_action: (v) => {
+			frappe.call({ method: RS_API + ".lier", type: "POST", args: { principal: v.principal, compte: v.compte }, freeze: true })
+				.then(() => { d.hide(); frappe.show_alert({ message: "Comptes liés.", indicator: "green" }); rs_charger($main); });
+		},
+	});
+	d.show();
+}
+
 function rs_afficher($main, e) {
 	const t = e.totaux || {}, suivante = e.annee + 1;
 	const part = t.cagnottes ? Math.round(t.utilise / t.cagnottes * 100) : 0;
@@ -276,8 +297,11 @@ function rs_afficher($main, e) {
 	const rs_part = (ristourne, achats) => (achats > 0 ? `${rs_n(ristourne / achats * 100, 2)} %` : "—");
 	const achats_gagnants = gagnants.reduce((x, g) => x + (g.achats || 0), 0);
 	const ttc_gagnants = gagnants.reduce((x, g) => x + (g.achats_ttc || 0), 0);
+	// Comptes liés : la ligne est celle du compte principal, achats et cagnotte de tous ses comptes réunis.
+	const rs_lies = (comptes) => ((comptes || []).length
+		? ` <span class="rs-pastille" title="${rs_e("Compté avec : " + comptes.join(", "))}">+ ${comptes.length} compte(s) lié(s)</span>` : "");
 	const ligne_gain = (g) => `<tr class="${g.ristourne > 0 ? "" : "zero"}">
-		<td><a href="/app/customer/${encodeURIComponent(g.client)}">${rs_e(g.nom)}</a>${g.propre ? ' <span class="rs-pastille orange">barème à lui</span>' : ""}</td>
+		<td><a href="/app/customer/${encodeURIComponent(g.client)}">${rs_e(g.nom)}</a>${g.propre ? ' <span class="rs-pastille orange">barème à lui</span>' : ""}${rs_lies(g.comptes)}</td>
 		<td>${rs_e(g.groupe)}</td><td>${rs_dt(g.achats)}</td><td>${rs_dt(g.achats_ttc)}</td><td>${rs_pc(g.taux_tranche)}</td>
 		<td><b>${rs_dt(g.ristourne, 3)}</b></td><td>${rs_part(g.ristourne, g.achats)}</td><td>${rs_part(g.ristourne, g.achats_ttc)}</td>
 		<td>${g.manque == null ? '<span class="rs-pastille">dernière tranche</span>' : `encore ${rs_dt(g.manque)} → ${rs_pc(g.taux_suivant)}`}</td></tr>`;
@@ -308,6 +332,17 @@ function rs_afficher($main, e) {
 			</div>
 		</div>
 
+		<div class="rs-bloc"><h3>Comptes liés</h3>
+			<div class="rs-sous">Un client qui achète sous plusieurs comptes (plusieurs entités) : leurs achats sont <b>additionnés</b> pour la ristourne, avec le barème du compte principal,
+				et ils partagent <b>une seule cagnotte</b> — chaque remise prise par l’un des comptes la fait baisser pour tous.</div>
+			${(e.familles || []).length ? `<table class="rs-table rs-familles"><thead><tr><th>Compte principal</th><th style="text-align:left">Comptes comptés avec lui</th></tr></thead><tbody>
+				${e.familles.map((f) => `<tr><td><a href="/app/customer/${encodeURIComponent(f.principal)}">${rs_e(f.nom)}</a></td>
+					<td style="text-align:left;white-space:normal">${f.comptes.map((c) => `<span class="rs-pastille" style="margin:0 6px 4px 0"><a href="/app/customer/${encodeURIComponent(c.client)}">${rs_e(c.nom)}</a>${e.peut_regler
+						? ` <a href="#" class="rs-delier" data-compte="${rs_e(c.client)}" data-nom="${rs_e(c.nom)}" data-principal="${rs_e(f.nom)}" title="Ne plus compter ce compte avec ${rs_e(f.nom)}">✕</a>` : ""}</span>`).join("")}</td></tr>`).join("")}
+				</tbody></table>` : '<div class="rs-vide">Aucun compte lié : chaque client est compté seul.</div>'}
+			${e.peut_regler ? '<div class="rs-actions"><button type="button" class="btn btn-default btn-sm rs-lier">+ Lier des comptes</button></div>' : ""}
+		</div>
+
 		<div class="rs-bloc"><h3>Ce que chaque client a gagné en ${e.annee}</h3>
 			<div class="rs-sous">${passee ? `Versé en cagnotte le 1er janvier ${suivante}.` : `À ce jour. Ce montant deviendra sa cagnotte le 1er janvier ${suivante}.`}</div>
 			${(e.gains || []).length ? `<table class="rs-table"><thead><tr><th>Client</th><th>Groupe</th><th>Achats HT</th><th>Achats TTC</th><th>Tranche atteinte</th><th>Ristourne gagnée</th><th title="Ristourne gagnée ÷ achats HT du client">% du HT</th><th title="Ristourne gagnée ÷ achats TTC du client">% du TTC</th><th>Pour passer au taux suivant</th></tr></thead>
@@ -323,11 +358,11 @@ function rs_afficher($main, e) {
 		<div class="rs-bloc"><h3>Les cagnottes de ${e.annee}</h3>
 			<div class="rs-sous">Gagnées sur les achats de ${e.annee - 1}. ${passee || future ? "" : `${rs_n(e.mois_liberes)} douzième(s) libéré(s) à ce jour. `}Cliquez sur un client pour voir ses commandes remisées.</div>
 			${(e.cagnottes || []).length ? `<table class="rs-table"><thead><tr><th>Client</th><th>Cagnotte de l’année</th><th>Libéré à ce jour</th><th>Utilisé</th><th>Disponible aujourd’hui</th><th>${passee ? "Perdu" : "Non utilisé"}</th></tr></thead><tbody>
-				${e.cagnottes.map((c, i) => `<tr class="clic" data-cagnotte="${i}"><td>▸ <a href="/app/customer/${encodeURIComponent(c.client)}" onclick="event.stopPropagation()">${rs_e(c.nom)}</a></td>
+				${e.cagnottes.map((c, i) => `<tr class="clic" data-cagnotte="${i}"><td>▸ <a href="/app/customer/${encodeURIComponent(c.client)}" onclick="event.stopPropagation()">${rs_e(c.nom)}</a>${rs_lies(c.comptes)}</td>
 					<td><b>${rs_dt(c.annuel, 3)}</b></td><td>${rs_dt(c.libere, 3)}</td><td>${rs_dt(c.utilise, 3)}</td><td>${rs_dt(c.disponible, 3)}</td>
 					<td>${c.reste > 0.0005 ? rs_dt(c.reste, 3) : '<span class="rs-pastille">tout utilisé</span>'}</td></tr>
 					<tr class="detail" data-detail="${i}" style="display:none"><td colspan="6">${c.utilisations.length
-						? c.utilisations.map((u) => `${rs_jour(u.date)} · <a href="/app/sales-order/${encodeURIComponent(u.commande || "")}">${rs_e(u.commande)}</a> · <b>${rs_dt(u.montant, 3)}</b>`).join("<br>")
+						? c.utilisations.map((u) => `${rs_jour(u.date)} · <a href="/app/sales-order/${encodeURIComponent(u.commande || "")}">${rs_e(u.commande)}</a> · <b>${rs_dt(u.montant, 3)}</b>${u.compte ? ` · ${rs_e(u.compte)}` : ""}`).join("<br>")
 						: "Aucune remise prise sur cette cagnotte."}</td></tr>`).join("")}</tbody>
 				<tfoot><tr class="rs-total"><td>Total</td><td><b>${rs_dt(t.cagnottes, 3)}</b></td><td>${rs_dt(e.cagnottes.reduce((x, c) => x + c.libere, 0), 3)}</td>
 					<td>${rs_dt(t.utilise, 3)}</td><td>${rs_dt(t.disponible, 3)}</td><td>${rs_dt(t.reste, 3)}</td></tr></tfoot></table>`
@@ -344,6 +379,16 @@ function rs_afficher($main, e) {
 	$main.off(".rs")
 		.on("click.rs", ".rs-annee", (ev) => rs_charger($main, cint($(ev.currentTarget).data("annee"))))
 		.on("click.rs", ".rs-nouveau", () => rs_nouveau($main, e))
+		.on("click.rs", ".rs-lier", () => rs_lier($main))
+		.on("click.rs", ".rs-delier", (ev) => {
+			ev.preventDefault();
+			const d = $(ev.currentTarget).data();
+			frappe.confirm(`Ne plus compter <b>${rs_e(d.nom)}</b> avec <b>${rs_e(d.principal)}</b> ?<br>Ses achats sortent du calcul commun : chacun est de nouveau compté seul.
+				La cagnotte déjà créée reste sur le compte principal.`, () => {
+				frappe.call({ method: RS_API + ".delier", type: "POST", args: { compte: d.compte }, freeze: true })
+					.then(() => { frappe.show_alert({ message: "Liaison retirée.", indicator: "green" }); rs_charger($main); });
+			});
+		})
 		.on("click.rs", ".rs-voir-autres", (ev) => { $main.find(".rs-autres-lignes").show(); $(ev.currentTarget).closest(".rs-actions").remove(); })
 		.on("click.rs", "tr[data-cagnotte]", (ev) => $main.find(`tr[data-detail="${$(ev.currentTarget).data("cagnotte")}"]`).toggle())
 		.on("click.rs", ".rs-reconduire", () => {

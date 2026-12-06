@@ -299,6 +299,8 @@ fixtures = [
             ["fieldname", "in", [
                 "custom_autoriser_acces_fiche_client",
                 "custom_fiche_client_token",
+                # « Ristourne comptée avec » : comptes liés, achats additionnés et cagnotte commune (comptes_lies.py)
+                "custom_ristourne_avec",
                 "custom_ristourne_disponible",
                 "custom_appliquer_ristourne",
                 "custom_client",
@@ -351,5 +353,7 @@ doc_events = {
     "Sales Order": {
         "on_submit": "booking_ristourne.sales_order.on_sales_order_submit",
         "before_cancel": "booking_ristourne.sales_order.on_sales_order_cancel",
-    }
+    },
+    # Comptes liés pour la ristourne : une liaison à un seul niveau (comptes_lies.py).
+    "Customer": {"validate": "booking_ristourne.comptes_lies.valider_client"},
 }

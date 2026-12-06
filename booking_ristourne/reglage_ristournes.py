@@ -22,6 +22,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
+from booking_ristourne import comptes_lies
 from booking_ristourne import ristourne as R
 
 BAREME = "Ristourne"
@@ -155,14 +156,18 @@ def _mois_liberes(annee: int, aujourdhui) -> int:
 
 
 def _gains(annee: int, baremes: list[dict]) -> list[dict]:
-    """Ce que chaque client a gagné sur l'année avec SON barème (le sien avant celui de son groupe)."""
+    """Ce que chaque client a gagné sur l'année avec SON barème (le sien avant celui de son groupe).
+    Comptes liés (comptes_lies.py) : une seule ligne, celle du compte principal, avec les achats de tous ses comptes."""
     par_client = {b["client"]: b for b in baremes if b["client"]}
     par_groupe = {b["groupe"]: b for b in baremes if b["groupe"] and not b["client"]}
     if not (par_client or par_groupe):
         return []
+    lies = comptes_lies.carte()                        # {compte lié: compte principal}
+    familles = comptes_lies.familles()                 # {compte principal: [comptes liés]}
     clients = frappe.get_all("Customer", filters={"disabled": 0}, or_filters=[
         ["customer_group", "in", list(par_groupe) or [""]], ["name", "in", list(par_client) or [""]]],
         fields=["name", "customer_name", "customer_group"], limit_page_length=0)
+    clients = [c for c in clients if c.name not in lies]          # un compte lié est compté dans la ligne de son principal
     if not clients:
         return []
     achats, ttc = {}, {}
@@ -170,12 +175,15 @@ def _gains(annee: int, baremes: list[dict]) -> list[dict]:
         concernes = [c.name for c in clients if (par_client.get(c.name) or par_groupe.get(c.customer_group)) is b]
         if not concernes:
             continue
+        comptes = concernes + [l for c in concernes for l in familles.get(c, [])]
         for client, total, total_ttc in frappe.db.sql(
                 """select customer, sum(base_net_total), sum(base_grand_total) from `tabDelivery Note`
                    where docstatus = 1 and posting_date between %s and %s and customer in %s group by customer""",
-                (b["de"], b["a"], tuple(concernes))):
-            achats[client] = flt(total)
-            ttc[client] = flt(total_ttc)                # la ristourne se calcule sur le HT ; le TTC sert à comparer
+                (b["de"], b["a"], tuple(comptes))):
+            chef = lies.get(client, client)
+            achats[chef] = achats.get(chef, 0.0) + flt(total)
+            ttc[chef] = ttc.get(chef, 0.0) + flt(total_ttc)   # la ristourne se calcule sur le HT ; le TTC sert à comparer
+    noms_lies = _noms([l for c in clients for l in familles.get(c.name, [])])
     lignes = []
     for c in clients:
         total = achats.get(c.name)
@@ -184,37 +192,68 @@ def _gains(annee: int, baremes: list[dict]) -> list[dict]:
         b = par_client.get(c.name) or par_groupe.get(c.customer_group)
         lignes.append(dict({"client": c.name, "nom": c.customer_name, "groupe": c.customer_group, "bareme": b["name"],
                             "propre": bool(par_client.get(c.name)), "achats": round(total, 3),
+                            "comptes": [noms_lies.get(l) or l for l in familles.get(c.name, [])],
                             "achats_ttc": round(ttc.get(c.name) or 0, 3)}, **calcul(total, b["paliers"], b["mode"])))
     return sorted(lignes, key=lambda l: -l["achats"])
 
 
+def _noms(clients) -> dict:
+    clients = list(set(clients))
+    if not clients:
+        return {}
+    return dict(frappe.get_all("Customer", filters={"name": ["in", clients]}, fields=["name", "customer_name"],
+                               as_list=True, limit_page_length=0))
+
+
 def _cagnottes(annee: int, aujourdhui) -> list[dict]:
+    """Les cagnottes de l'année. Comptes liés : UNE ligne, la cagnotte commune (celles de tous les comptes, moins ce
+    que chacun a pris) — comme sur la commande (sales_order._find_active_n1)."""
     debut, fin = f"{annee}-01-01", f"{annee}-12-31"
     actives = frappe.get_all("Ristourne Active", filters={"docstatus": 1, "valid_from": ["<=", fin], "valid_to": [">=", debut]},
                              fields=["name", "customer", "annual_amount", "valid_from", "valid_to"], limit_page_length=0)
     if not actives:
         return []
-    noms = dict(frappe.get_all("Customer", filters={"name": ["in", [a.customer for a in actives]]},
-                               fields=["name", "customer_name"], as_list=True, limit_page_length=0))
-    usages = frappe.get_all("Ristourne used", filters={"docstatus": 1, "customer": ["in", [a.customer for a in actives]],
+    lies = comptes_lies.carte()
+    familles = comptes_lies.familles()
+    chefs = {lies.get(a.customer, a.customer) for a in actives}
+    comptes = {c for chef in chefs for c in [chef] + familles.get(chef, [])}
+    noms = _noms(comptes)
+    usages = frappe.get_all("Ristourne used", filters={"docstatus": 1, "customer": ["in", list(comptes)],
                                                        "posting_date": ["between", [debut, fin + " 23:59:59"]]},
                             fields=["customer", "sales_order", "posting_date", "applied_amount"],
                             order_by="posting_date desc", limit_page_length=0)
-    par_client = {}
+    par_chef = {}
     for u in usages:
-        par_client.setdefault(u.customer, []).append({"commande": u.sales_order, "date": str(u.posting_date)[:10],
-                                                      "montant": round(flt(u.applied_amount), 3)})
+        chef = lies.get(u.customer, u.customer)
+        par_chef.setdefault(chef, []).append({"commande": u.sales_order, "date": str(u.posting_date)[:10],
+                                              "montant": round(flt(u.applied_amount), 3),
+                                              "compte": (noms.get(u.customer) or u.customer) if familles.get(chef) else None})
+    annuels = {}
+    for a in actives:
+        chef = lies.get(a.customer, a.customer)
+        annuels.setdefault(chef, {"annuel": 0.0, "active": a.name})
+        annuels[chef]["annuel"] += flt(a.annual_amount)
     mois = _mois_liberes(annee, aujourdhui)
     lignes = []
-    for a in actives:
-        annuel = flt(a.annual_amount)
-        utilise = round(sum(u["montant"] for u in par_client.get(a.customer, [])), 3)
+    for chef, x in annuels.items():
+        annuel = x["annuel"]
+        utilise = round(sum(u["montant"] for u in par_chef.get(chef, [])), 3)
         libere = round(annuel / 12.0 * mois, 3)
-        lignes.append({"client": a.customer, "nom": noms.get(a.customer) or a.customer, "active": a.name,
+        lignes.append({"client": chef, "nom": noms.get(chef) or chef, "active": x["active"],
+                       "comptes": [noms.get(l) or l for l in familles.get(chef, [])],
                        "annuel": round(annuel, 3), "libere": libere, "utilise": utilise,
                        "disponible": round(max(0.0, libere - utilise), 3), "reste": round(max(0.0, annuel - utilise), 3),
-                       "utilisations": par_client.get(a.customer, [])})
+                       "utilisations": par_chef.get(chef, [])})
     return sorted(lignes, key=lambda l: -l["annuel"])
+
+
+def _familles() -> list[dict]:
+    """Les comptes liés, pour le bloc de la page : un compte principal et ceux qui sont comptés avec lui."""
+    familles = comptes_lies.familles()
+    noms = _noms(list(familles) + [l for ls in familles.values() for l in ls])
+    return sorted(({"principal": chef, "nom": noms.get(chef) or chef,
+                    "comptes": [{"client": l, "nom": noms.get(l) or l} for l in ls]} for chef, ls in familles.items()),
+                  key=lambda f: f["nom"])
 
 
 @frappe.whitelist()
@@ -249,7 +288,7 @@ def etat(annee=None) -> dict:
         "baremes": baremes, "groupes_sans_bareme": sorted(sans),
         "a_reconduire": [b["nom"] for b in baremes if not any(
             (s["client"], s["groupe"]) == (b["client"], b["groupe"]) for s in suivants)],
-        "gains": gains, "cagnottes": cagnottes,
+        "gains": gains, "cagnottes": cagnottes, "familles": _familles(),
         "totaux": {"achats": round(sum(g["achats"] for g in gains), 3),
                    "achats_ttc": round(sum(g["achats_ttc"] for g in gains), 3), "gagne": round(sum(g["ristourne"] for g in gains), 3),
                    "gagnants": sum(1 for g in gains if g["ristourne"] > 0), "acheteurs": len(gains),
@@ -298,6 +337,35 @@ def enregistrer(bareme: str, paliers, mode: str | None = None) -> dict:
     doc.add_comment("Info", "Barème modifié depuis la page Ristournes. Avant : {0} ({1}). Maintenant : {2} ({3})."
                     .format(_resume(avant), mode_avant.lower(), _resume(nouveaux), mode.lower()))
     return {"name": doc.name, "change": True}
+
+
+@frappe.whitelist(methods=["POST"])
+def lier(principal: str, compte: str) -> dict:
+    """Compte désormais `compte` avec `principal` pour la ristourne (comptes_lies.py). N'enregistre que la liaison :
+    la fiche du client n'est pas réenregistrée (ses autres contrôles n'ont rien à voir)."""
+    _garde(ecrire=True)
+    principal, compte = (principal or "").strip(), (compte or "").strip()
+    for c in (principal, compte):
+        if not c or not frappe.db.exists("Customer", c):
+            frappe.throw(_("Choisissez le compte principal et le compte à lier."))
+    comptes_lies.controler(compte, principal)
+    frappe.db.set_value("Customer", compte, comptes_lies.CHAMP, principal)
+    frappe.get_doc("Customer", compte).add_comment(
+        "Info", "Ristourne : compté avec {0} depuis la page Ristournes (achats additionnés, cagnotte commune).".format(principal))
+    return {"principal": principal, "compte": compte}
+
+
+@frappe.whitelist(methods=["POST"])
+def delier(compte: str) -> dict:
+    """Le compte redevient seul pour la ristourne. Sa part des achats sort du calcul du compte principal."""
+    _garde(ecrire=True)
+    ancien = frappe.db.get_value("Customer", compte, comptes_lies.CHAMP)
+    if not ancien:
+        return {"compte": compte, "change": False}
+    frappe.db.set_value("Customer", compte, comptes_lies.CHAMP, None)
+    frappe.get_doc("Customer", compte).add_comment(
+        "Info", "Ristourne : n'est plus compté avec {0} (page Ristournes).".format(ancien))
+    return {"compte": compte, "change": True}
 
 
 @frappe.whitelist(methods=["POST"])
