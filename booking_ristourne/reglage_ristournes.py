@@ -265,7 +265,8 @@ def _palier_proche() -> dict | None:
 
         cfg = relances_pro.reglages()
         return {"actif": bool(cint(cfg.get("actif")) and cint(cfg.get("palier_actif"))), "part": flt(cfg.get("palier_part")),
-                "attente": relances_pro.pas_commence(cfg, nowdate()), "texte": modeles_sms.textes().get("pro_palier") or ""}
+                "attente": relances_pro.pas_commence(cfg, nowdate()), "texte": modeles_sms.textes().get("pro_palier") or "",
+                "groupes": cfg.get("groupes_liste") or []}
     except Exception:
         return None
 
@@ -286,7 +287,7 @@ def _valeurs_exemple(quoi: str, gains: list[dict], annee: int) -> dict:
     if ex["client"]:
         return M.valeurs_situation(ex["client"])
     return {"nom_client": "STE EXEMPLE", "annee": annee, "annee_suivante": annee + 1, "achats": "42 500", "ristourne": "850,000",
-            "taux": "2", "manque": "7 500", "taux_suivant": "3", "disponible": "120,000", "lien_fiche": M.lien_fiche(),
+            "taux": "2", "manque": "7 500", "taux_suivant": "3", "gain_suivant": "", "disponible": "120,000", "lien_fiche": M.lien_fiche(),
             "signature": M.signature()}
 
 
@@ -544,9 +545,7 @@ def regler_messages(valeurs) -> dict:
         poser("rist_annuel_sms", "Oui" if oui else "Non", "SMS du 1er janvier : %s" % ("oui" if oui else "non"))
     if "annuel_email" in valeurs:
         oui = cint(valeurs["annuel_email"])
-        if cint(frappe.db.get_single_value(M.REGLAGE, "rist_annuel_email")) != (1 if oui else 0):
-            frappe.db.set_single_value(M.REGLAGE, "rist_annuel_email", 1 if oui else 0)
-            change.append("e-mail du 1er janvier : %s" % ("oui" if oui else "non"))
+        poser("rist_annuel_email", "Oui" if oui else "Non", "e-mail du 1er janvier : %s" % ("oui" if oui else "non"))
     for quoi, cle, nom in ((M.ANNUEL, "annuel_texte", "texte du 1er janvier"), (M.SITUATION, "situation_texte", "texte « situation à ce jour »")):
         if cle in valeurs:
             texte = _texte(valeurs[cle])

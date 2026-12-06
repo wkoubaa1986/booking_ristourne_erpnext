@@ -339,7 +339,7 @@ function rs_bloc_messages(e) {
 		<div class="rs-baremes">
 			<div class="rs-bareme"><h4><span>1er janvier : annonce de la cagnotte</span><span class="rs-pastille">Automatique</span></h4>
 				<div class="qui">Le 1er janvier ${a.annee_envoi}, chaque client qui a gagné une ristourne en ${e.annee} reçoit ce message, quand sa cagnotte est créée.</div>
-				<div class="rs-canaux">SMS ${rs_oui_non(a.sms)} E-mail ${rs_oui_non(a.email)}</div>
+				<div class="rs-canaux">SMS ${rs_oui_non(a.sms)} E-mail ${rs_oui_non(a.email)}${a.email ? '<span class="text-muted">quand la fiche a une adresse</span>' : ""}</div>
 				${passee ? "" : `<div style="font-size:13px">À ce jour : <b>${rs_n(a.gagnants)} client(s)</b>, ${rs_dt(a.montant, 3)} —
 					${rs_n(a.avec_numero)} ont un numéro, ${rs_n(a.avec_email)} ont un e-mail.</div>`}
 				<div class="rs-msg">${rs_e(a.exemple)}</div>${rs_cout(a.analyse)}
@@ -353,7 +353,9 @@ function rs_bloc_messages(e) {
 			</div>
 			${p ? `<div class="rs-bareme"><h4><span>Palier presque atteint</span><span class="rs-pastille ${p.actif ? "" : "gris"}">${p.actif ? "Automatique" : "Éteint"}</span></h4>
 				<div class="qui">Quand il manque peu au client pour passer au taux suivant (moins de ${rs_n(p.part)} % du seuil), une fois par palier et par année.
-					Il fait partie des relances des pros.${p.attente ? ` <b>${rs_e(p.attente)}</b>` : ""}</div>
+					Le chiffre d’affaires de déclenchement compte comme un palier. Il fait partie des relances des pros${(p.groupes || []).length
+						? ` (${rs_e(p.groupes.join(", "))}, et tout client qui a un barème à lui)` : ""}.${p.attente ? ` <b>${rs_e(p.attente)}</b>` : ""}</div>
+				<div class="rs-canaux">SMS ${rs_oui_non(p.actif)} E-mail ${rs_oui_non(p.actif)}${p.actif ? '<span class="text-muted">quand la fiche a une adresse</span>' : ""}</div>
 				<div class="rs-msg">${rs_e(p.texte)}</div>
 				${e.peut_regler ? `<div class="rs-actions"><a class="btn btn-default btn-xs" href="/app/clients-b2b">Régler dans Clients B2B</a>
 					<a class="btn btn-default btn-xs" href="/app/config-modeles-sms">Modifier le texte</a></div>` : ""}
@@ -371,7 +373,7 @@ function rs_regler_message($main, e, quoi) {
 				{ fieldname: "sms", fieldtype: "Check", label: "Envoyer par SMS", default: m.sms ? 1 : 0,
 					description: m.sms_regle ? "" : "Jamais réglé ici : suit pour l’instant la case « Envoyer OTP par SMS » des réglages AquaWorld." },
 				{ fieldname: "email", fieldtype: "Check", label: "Envoyer aussi par e-mail", default: m.email ? 1 : 0,
-					description: `Aux clients dont la fiche porte un e-mail (${rs_n(m.avec_email)} sur ${rs_n(m.gagnants)} à ce jour).` },
+					description: `En plus du SMS, aux clients dont la fiche porte un e-mail (${rs_n(m.avec_email)} sur ${rs_n(m.gagnants)} à ce jour).` },
 			] : []),
 			{ fieldname: "texte", fieldtype: "Small Text", label: "Texte du message", default: m.texte },
 			{ fieldtype: "HTML", fieldname: "aide" },
@@ -427,7 +429,7 @@ function rs_envoyer_situation(client) {
 				{ fieldtype: "HTML", fieldname: "cout" },
 				{ fieldname: "sms", fieldtype: "Check", label: "Par SMS", default: s.numeros.length && !s.refus_sms ? 1 : 0, read_only: s.numeros.length ? 0 : 1,
 					description: s.numeros.length ? `${s.numeros.length} numéro(s) : ${s.numeros.join(", ")}` : "Pas de numéro sur sa fiche (« Liste Telephone »)." },
-				{ fieldname: "email", fieldtype: "Check", label: "Par e-mail", default: 0, read_only: s.email ? 0 : 1,
+				{ fieldname: "email", fieldtype: "Check", label: "Par e-mail", default: s.email ? 1 : 0, read_only: s.email ? 0 : 1,       // SMS et e-mail dès que c’est possible
 					description: s.email ? s.email : "Pas d’e-mail sur sa fiche." },
 			],
 			primary_action_label: "Envoyer",

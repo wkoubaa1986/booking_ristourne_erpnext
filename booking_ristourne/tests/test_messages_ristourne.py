@@ -77,36 +77,38 @@ class TestLeReglage(unittest.TestCase):
             with patch.object(M, "_valeur", return_value="Oui"):
                 self.assertTrue(M.annuel_sms_actif())
 
-    def test_l_e_mail_est_eteint_par_defaut(self):
-        with patch.object(M, "_valeur", return_value=None):
-            self.assertFalse(M.annuel_email_actif())
+    def test_l_e_mail_part_en_plus_du_sms_sauf_s_il_dit_non(self):
+        """Sa règle du 07/12/2026 : « pour les trois, SMS et e-mail lorsque c'est possible »."""
+        for valeur, attendu in ((None, True), ("", True), ("Oui", True), ("Non", False)):
+            with patch.object(M, "_valeur", return_value=valeur):
+                self.assertIs(M.annuel_email_actif(), attendu)
 
     def test_les_champs_du_reglage(self):
         with open(os.path.join(ICI, "fixtures", "doctype.json"), encoding="utf-8") as f:
             reglage = next(d for d in json.load(f) if d["name"] == M.REGLAGE)
         champs = {c["fieldname"]: c for c in reglage["fields"]}
         self.assertEqual(champs["rist_annuel_sms"]["options"], "\nOui\nNon")           # vide = jamais réglé
-        self.assertIn(champs["rist_annuel_email"].get("default"), (None, "", "0", 0))   # éteint tant qu'il ne l'allume pas
+        self.assertEqual(champs["rist_annuel_email"]["options"], "\nOui\nNon")         # vide = oui, quand la fiche a une adresse
         for champ in M.CHAMPS.values():
             self.assertEqual(champs[champ]["fieldtype"], "Small Text")
         self.assertIn("sms_otp", champs)                                               # l'ancien interrupteur reste
 
     def test_enregistrer(self):
-        en_base = {"rist_annuel_sms": "", "rist_annuel_email": 0, "rist_annuel_texte": "", "rist_situation_texte": "vieux"}
+        en_base = {"rist_annuel_sms": "", "rist_annuel_email": "", "rist_annuel_texte": "", "rist_situation_texte": "vieux"}
         commentaire = MagicMock()
         with patch.object(frappe, "only_for"), patch.object(frappe.db, "get_single_value", side_effect=lambda d, c: en_base[c]), \
                 patch.object(frappe.db, "set_single_value", side_effect=lambda d, c, v: en_base.__setitem__(c, v)) as pose, \
                 patch.object(frappe, "get_doc", return_value=commentaire):
-            r = G.regler_messages(json.dumps({"annuel_sms": 0, "annuel_email": 1, "annuel_texte": M.DEFAUTS[M.ANNUEL] + "  \n",
+            r = G.regler_messages(json.dumps({"annuel_sms": 0, "annuel_email": 0, "annuel_texte": M.DEFAUTS[M.ANNUEL] + "  \n",
                                               "situation_texte": ""}))
         # Le texte d'origine n'est pas recopié en base : le message continuera de suivre le texte d'origine.
-        self.assertEqual(en_base, {"rist_annuel_sms": "Non", "rist_annuel_email": 1, "rist_annuel_texte": "", "rist_situation_texte": ""})
+        self.assertEqual(en_base, {"rist_annuel_sms": "Non", "rist_annuel_email": "Non", "rist_annuel_texte": "", "rist_situation_texte": ""})
         self.assertEqual(len(r["change"]), 3)
         self.assertEqual(pose.call_count, 3)
         commentaire.insert.assert_called_once()
 
     def test_enregistrer_sans_rien_changer(self):
-        en_base = {"rist_annuel_sms": "Oui", "rist_annuel_email": 0, "rist_annuel_texte": "", "rist_situation_texte": ""}
+        en_base = {"rist_annuel_sms": "Oui", "rist_annuel_email": "Non", "rist_annuel_texte": "", "rist_situation_texte": ""}
         with patch.object(frappe, "only_for"), patch.object(frappe.db, "get_single_value", side_effect=lambda d, c: en_base[c]), \
                 patch.object(frappe.db, "set_single_value", side_effect=AssertionError("rien n'est écrit")), \
                 patch.object(frappe, "get_doc", side_effect=AssertionError("pas de trace")):
@@ -263,6 +265,22 @@ class TestSaSituationAUnClient(unittest.TestCase):
             v = M.valeurs_situation("CFP", "2026-12-06")
         self.assertEqual((v["achats"], v["ristourne"], v["manque"], v["taux_suivant"], v["disponible"], v["annee_suivante"]),
                          ("52 183", "1 359,137", "17 817", "7", "50,238", 2027))
+        self.assertEqual(v["gain_suivant"], "")               # par tranches : passer un palier ne fait gagner que sur la suite
+
+    def test_avec_un_seuil_le_message_dit_combien_il_gagne(self):
+        """« Avec seuil, ça dit combien il gagne dans le SMS ? » (07/12/2026) — STE TAURUS : 5 % sur tout dès 50 000 DT."""
+        rapport = {"has_ristourne": True, "ristourne_name": "B", "total_ht": 45406.0, "ristourne": 0, "mode": R.MODE_TOUT}
+        lignes = [{"montant_ht_minimum": "0", "montant_ht_maximum": "50000", "pourcentage_de_réduction": "0"},
+                  {"montant_ht_minimum": "50000", "montant_ht_maximum": G.MAX_ENREGISTRE, "pourcentage_de_réduction": "5"}]
+        with patch.object(R, "generate_ristourne_report", return_value=rapport), patch.object(frappe, "get_all", return_value=lignes), \
+                patch.object(R, "get_customer_ristourne_status", return_value={"has_active": False}), \
+                patch.object(M, "_nom", return_value="STE TAURUS"), patch.object(M, "lien_fiche", return_value="L"), \
+                patch.object(M, "signature", return_value="S"), patch.object(M, "_valeur", return_value=None):
+            v = M.valeurs_situation("STE TAURUS", "2026-12-07")
+            texte = M.texte_situation("STE TAURUS", "2026-12-07")
+        self.assertEqual((v["manque"], v["taux_suivant"], v["gain_suivant"]), ("4 594", "5", "2 500"))
+        self.assertIn("Encore 4 594 DT d'achats pour passer a 5 %.\nVous aurez alors 2 500 DT de ristourne sur tous vos achats 2026.", texte)
+        self.assertNotIn("Disponible", texte)
 
     def test_sans_bareme_ni_cagnotte_les_lignes_tombent(self):
         with patch.object(R, "generate_ristourne_report", return_value={"has_ristourne": False, "total_ht": 900, "ristourne": 0}), \
@@ -281,7 +299,8 @@ class TestLaPage(unittest.TestCase):
             js = f.read()
         for attendu in ("Messages aux clients (SMS / e-mail)", "1er janvier : annonce de la cagnotte", "Sa situation à ce jour",
                         "Palier presque atteint", ".regler_messages", ".apercu_message", ".situation_client", ".envoyer_situation",
-                        "rs_bloc_messages(e)", "Copie de test : rien ne part vraiment"):
+                        "rs_bloc_messages(e)", "Copie de test : rien ne part vraiment", "quand la fiche a une adresse",
+                        'label: "Par e-mail", default: s.email ? 1 : 0'):
             self.assertIn(attendu, js)
         # Rien ne s'enregistre sans qu'il l'ait touché : la case SMS non réglée continue de suivre l'ancien interrupteur.
         self.assertIn("if (annuel && cint(v.sms) !== (m.sms ? 1 : 0)) valeurs.annuel_sms = cint(v.sms);", js)

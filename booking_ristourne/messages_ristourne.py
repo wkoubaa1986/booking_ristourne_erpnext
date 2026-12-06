@@ -6,7 +6,8 @@ Sa demande : « ajoute le paramétrage des SMS / e-mails dans l'UI Ristournes : 
 Deux messages vivent ici, réglés depuis la page Ristournes (bloc « Messages aux clients ») :
   - ANNUEL — le 1er janvier, quand la cagnotte du client est créée. Il existait déjà, écrit en dur dans
     `ristourne._generer_ristournes_actives`, par SMS seulement, sans réglage. Par défaut RIEN ne change : même texte,
-    envoyé si « Envoyer OTP par SMS » est coché (son ancien interrupteur). L'e-mail est en plus, éteint par défaut.
+    envoyé si « Envoyer OTP par SMS » est coché (son ancien interrupteur). L'e-mail part EN PLUS du SMS quand la fiche
+    du client porte une adresse (sa règle du 07/12/2026 : « SMS et e-mail lorsque c'est possible ») ; réglable.
   - SITUATION À CE JOUR — où en est le client aujourd'hui (achats, ristourne gagnée, ce qui manque, disponible).
     Jamais automatique : il part d'un clic sur la ligne d'un client, après aperçu.
 
@@ -39,13 +40,15 @@ DEFAUTS = {
     SITUATION: "Bonjour {nom_client},\n"
                "Vos achats {annee} : {achats} DT HT. Ristourne gagnee a ce jour : {ristourne} DT, utilisable en {annee_suivante}.\n"
                "Encore {manque} DT d'achats pour passer a {taux_suivant} %.\n"
+               # Barème « sur tout le montant » seulement (la ligne tombe sinon) : ce qu'il aura gagné au seuil.
+               "Vous aurez alors {gain_suivant} DT de ristourne sur tous vos achats {annee}.\n"
                "Disponible aujourd'hui sur votre ristourne {annee} : {disponible} DT.\n"
                "Votre fiche : {lien_fiche}\n"
                "{signature}",
 }
 BALISES = {
     ANNUEL: "{nom_client} {annee} {annee_precedente} {montant} {lien_fiche} {signature}",
-    SITUATION: "{nom_client} {annee} {annee_suivante} {achats} {ristourne} {taux} {manque} {taux_suivant} {disponible} {lien_fiche} {signature}",
+    SITUATION: "{nom_client} {annee} {annee_suivante} {achats} {ristourne} {taux} {manque} {taux_suivant} {gain_suivant} {disponible} {lien_fiche} {signature}",
 }
 SUJETS = {ANNUEL: "Votre ristourne {annee_precedente} — Aqua World", SITUATION: "Votre ristourne à ce jour — Aqua World"}
 
@@ -124,7 +127,9 @@ def annuel_sms_actif() -> bool:
 
 
 def annuel_email_actif() -> bool:
-    return bool(cint(_valeur("rist_annuel_email")))
+    """Sa règle du 07/12/2026 : « SMS et e-mail lorsque c'est possible ». L'e-mail part donc en plus du SMS dès que la
+    fiche du client porte une adresse, sauf s'il a choisi « Non » sur la page."""
+    return (_valeur("rist_annuel_email") or "").strip() != "Non"
 
 
 def simulation() -> bool:
@@ -187,7 +192,8 @@ def valeurs_situation(client: str, aujourdhui=None) -> dict:
     rapport = R.generate_ristourne_report(client)
     total = flt(rapport.get("total_ht"))
     v = {"nom_client": _nom(client), "annee": jour.year, "annee_suivante": jour.year + 1, "achats": nombre(total),
-         "ristourne": nombre(rapport.get("ristourne"), 3), "taux": "", "manque": "", "taux_suivant": "", "disponible": "",
+         "ristourne": nombre(rapport.get("ristourne"), 3), "taux": "", "manque": "", "taux_suivant": "", "gain_suivant": "",
+         "disponible": "",
          "lien_fiche": lien_fiche(), "signature": signature(), "a_un_bareme": bool(rapport.get("has_ristourne"))}
     if rapport.get("has_ristourne"):
         lignes = frappe.get_all(G.PALIER, filters={"parent": rapport["ristourne_name"]},
@@ -197,6 +203,10 @@ def valeurs_situation(client: str, aujourdhui=None) -> dict:
         if c.get("manque") is not None:
             v["manque"] = nombre(round(flt(c["manque"])))            # arrondi comme la page et la fiche du client
             v["taux_suivant"] = nombre(c.get("taux_suivant"), 2).replace(",00", "")
+            # « Avec seuil, ça dit combien il gagne ? » (07/12/2026) : sur tout le montant, au seuil le taux porte sur
+            # tous les achats. Par tranches, passer un palier ne fait gagner que sur la suite : rien à annoncer.
+            if G.mode_valide(rapport.get("mode")) == R.MODE_TOUT:
+                v["gain_suivant"] = nombre(round((total + flt(c["manque"])) * flt(c.get("taux_suivant")) / 100.0))
     etat = R.get_customer_ristourne_status(client)
     if etat.get("has_active"):
         v["disponible"] = nombre(max(0.0, flt(etat.get("available_to_date"))), 3)
