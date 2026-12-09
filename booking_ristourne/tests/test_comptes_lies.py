@@ -106,7 +106,7 @@ class TestLeCalculDevientLaSomme(unittest.TestCase):
         self.assertIn('"comptes_lies": _autres_comptes(customer)', inspect.getsource(R.generate_ristourne_report))
         with open(os.path.join(ICI, "www", "fiche_client.html"), encoding="utf-8") as f:
             page = f.read()
-        self.assertEqual(page.count("noteComptesLies(r)"), 4)                    # la fonction ; par tranches, sur tout, sans barème
+        self.assertEqual(page.count("noteComptesLies(r)"), 4)                    # fonction ; trois modes de barème, achats individuels séparés
         self.assertIn("p.textContent = 'Vos achats sont additionnés avec ceux de : '", page)   # des noms : jamais en HTML brut
 
 

@@ -289,12 +289,13 @@ def get_available_for_sales_order(
     status = "OK" if remaining_to_date > 0 else "NONE_LEFT"
     html = _render_note_html(status, cur, monthly_quota, allowed_to_date, used_so_far, remaining_to_date, months, grand_total)
 
-    return {
+    from customization_app.plafond_ristourne import limiter_disponibilite
+    return limiter_disponibilite(customer, {
         "status": status, "active_name": active["name"], "currency": cur,
         "monthly_quota": monthly_quota, "allowed_to_date": allowed_to_date,
         "used_so_far": used_so_far, "available_to_date": remaining_to_date,
         "months_elapsed": months, "note_html": html,
-    }
+    })
 
 # ==========================================================
 # === SALES ORDER SUBMIT: créer 'Ristourne used' (global) ===
@@ -307,7 +308,7 @@ def _infer_applied_from_so(so, available_to_date: float) -> float:
     """
     applied = _dec(getattr(so, APPLIED_FIELDNAME, 0))
     if applied is not None and applied > 0:
-        return float(applied)
+        return float(min(applied, max(0, _dec(getattr(so, "discount_amount", 0))), max(0, _dec(available_to_date))))
 
     disc = _dec(getattr(so, "discount_amount", 0))
     avail = _dec(available_to_date)
@@ -395,7 +396,8 @@ def on_sales_order_cancel(doc, method=None):
 
 def _submit_core(so_doc) -> Dict[str, Any]:
     # Toggle OFF? → skip
-    if getattr(so_doc, TOGGLE_FIELDNAME, 1) in (0, "0", False):
+    from customization_app.plafond_ristourne import applique, verifier_client
+    if not applique(getattr(so_doc, TOGGLE_FIELDNAME, None)):
         return {
             "status": "SKIPPED",
             "used_doc": "",
@@ -404,6 +406,8 @@ def _submit_core(so_doc) -> Dict[str, Any]:
             "note": "Toggle OFF or not present."
         }
 
+    # Toute voie qui consomme la cagnotte passe par le même contrôle serveur.
+    verifier_client(so_doc.customer)
     # Compute availability from active N-1
     active = _find_active_n1(so_doc.customer, so_doc.transaction_date, company=so_doc.company)
     if not active:

@@ -3,9 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Fiche Client – Ristourne</title>
+  <title>Mon compte – AquaWorld</title>
   <link rel="icon" href="/files/aquaword-icon-120x120.png" type="image/png">
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
     body{font-family:Arial,sans-serif;background:#f9f9f9;margin:0;padding:10px}
     .container{max-width:900px;margin:auto;background:#fff;border-radius:8px;padding:20px;box-shadow:0 2px 8px rgba(0,0,0,.1);text-align:center}
@@ -15,23 +14,10 @@
     .tab-button.active{background:#007bff;color:#fff}
     .tab-content{display:none;margin-top:20px}
     .tab-content.active{display:block}
-    canvas{width:100% !important;height:auto !important}
     table{width:100%;border-collapse:collapse;font-size:14px;margin-top:10px}
     th,td{padding:8px;border:1px solid #ddd;text-align:center}
     th{background:#f2f2f2}
 
-    /* Navigation pour les familles principales */
-    .group-nav-text{
-      margin:0 0 4px 0;
-      font-size:12px;
-    }
-    .group-nav{
-      margin-bottom:10px;
-      display:flex;
-      flex-wrap:wrap;
-      gap:6px;
-      justify-content:center;
-    }
     .group-btn{
       padding:6px 10px;
       border:1px solid #ccc;
@@ -255,6 +241,146 @@
       .cat-card.modele .cat-add { width:100%; margin-top:8px; padding:10px 12px; font-size:14px; }
       .cat-btn { width:100%; }
     }
+
+    /* Compte : chiffres et règles visibles avant le catalogue. */
+    [hidden] { display:none !important; }
+    .header-top .banner { width:46%; max-width:380px; }
+    .header-info { min-width:0; }
+    .header-info a { overflow-wrap:anywhere; }
+    #page-title { margin:20px 0 14px; font-size:23px; text-align:left; overflow-wrap:anywhere; }
+    .account-box { text-align:left; border:1px solid #dbe5ed; border-radius:12px; padding:16px; margin:0 0 16px; background:#fff; }
+    .account-summary { background:#f7fbff; }
+    .account-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+    .account-heading h3, .account-box h3 { margin:0 0 10px; font-size:18px; }
+    .account-heading h3 { margin:0; }
+    .account-refresh { min-height:40px; border:1px solid #acc6df; border-radius:8px; padding:8px 12px; background:#fff; color:#15558b; font-weight:700; cursor:pointer; }
+    .account-refresh:disabled { opacity:.65; cursor:wait; }
+    button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline:3px solid #15558b; outline-offset:3px; }
+    .account-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:14px 0; }
+    .account-metric { min-width:0; }
+    .account-metric span { display:block; font-size:13px; color:#4b6172; margin-bottom:5px; }
+    .account-metric strong { display:block; font-size:23px; color:#16354f; overflow-wrap:anywhere; }
+    .account-muted { color:#536575; font-size:13px; line-height:1.55; }
+    .account-muted:last-child { margin-bottom:0; }
+    .account-status { display:inline-block; padding:5px 9px; border-radius:6px; background:#e8f4ec; color:#20603a; font-size:13px; font-weight:700; }
+    .account-status.warning { background:#fff0d6; color:#814800; }
+    .account-status.neutral { background:#edf0f3; color:#435361; }
+    .account-notice { margin:12px 0 0; padding:10px 12px; border-left:3px solid #e1a735; background:#fff8e9; line-height:1.5; font-size:14px; }
+    .account-error { color:#8f2d22; line-height:1.5; }
+    .account-updated { margin-top:12px; font-size:12px; color:#536575; }
+    .credit-meter { height:7px; background:#dce7f1; border-radius:8px; overflow:hidden; margin:12px 0 6px; }
+    .credit-meter span { display:block; height:100%; background:#2178bb; }
+    .credit-meter.warning span { background:#be781b; }
+    .tabs { gap:8px; margin:18px 0; }
+    .tab-button { min-width:0; min-height:46px; border-radius:8px; border-color:#dbe5ed; background:#f3f6f9; color:#334b5f; font-size:14px; }
+    .tab-button.active { background:#155f99; border-color:#155f99; }
+    .tab-content { margin-top:0; }
+    .conditions-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:14px; }
+    .condition { padding:13px; background:#f4f7fa; border-radius:8px; line-height:1.5; }
+    .condition strong { display:block; color:#16354f; }
+    .condition span { font-size:14px; }
+    .delivery-table { margin-top:14px; }
+    .delivery-table th, .delivery-table td { overflow-wrap:anywhere; text-align:left; padding:11px 9px; vertical-align:top; }
+    .delivery-table th { background:#f4f7fa; color:#44596b; }
+    .delivery-table small { display:block; color:#536575; margin-top:5px; }
+    .delivery-installment { padding:8px 0; border-top:1px solid #e5ecf2; font-size:12px; line-height:1.55; }
+    .delivery-installment:first-child { border-top:0; padding-top:0; }
+    .delivery-installment strong { display:block; }
+    .delivery-installment .account-muted { font-size:12px; }
+    .delivery-table .late { color:#934700; font-weight:bold; }
+    .rebate-amount { font-size:29px; font-weight:700; color:#16354f; margin:8px 0 12px; }
+    .rebate-amount span { display:block; font-size:14px; font-weight:400; margin-bottom:5px; }
+    #info-content { text-align:left; }
+    .client-welcome { text-align:left; margin:18px 0; padding:16px 18px; border:1px solid #d6e6f3; border-radius:12px; background:linear-gradient(135deg,#eaf4fc 0%,#f8fbfe 70%); }
+    .client-welcome #page-title { margin:0 0 6px; }
+    .welcome-text { margin:0 0 12px; color:#36506a; font-size:15px; line-height:1.55; max-width:640px; }
+    .welcome-tags { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+    .welcome-tag { display:inline-block; padding:5px 10px; border-radius:999px; background:#fff; border:1px solid #d6e6f3; color:#36506a; font-size:13px; }
+    .welcome-tag strong { color:#16354f; }
+    .client-category { display:inline-block; max-width:100%; box-sizing:border-box; overflow-wrap:anywhere; padding:5px 10px; border-radius:999px; background:#155f99; color:#fff; font-size:13px; font-weight:700; }
+    .purchase-flags { display:flex; flex-wrap:wrap; gap:6px; margin-top:7px; }
+    .purchase-flag { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#36506a; }
+    .purchase-pill { display:inline-block; max-width:100%; box-sizing:border-box; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:700; overflow-wrap:anywhere; }
+    .purchase-pill.nowrap, .purchase-pill .nowrap, .delivery-table td[data-label="Date"] > div { white-space:nowrap; }
+    .purchase-flag.rebate .purchase-pill { background:#e3f4e8; color:#1d6b38; }
+    .purchase-flag.credit .purchase-pill { background:#e6effb; color:#1c4f8a; }
+    .purchase-flag.delivery { flex-wrap:wrap; }
+    .purchase-flag.delivery .purchase-pill { background:#eef1f4; color:#36506a; font-weight:600; }
+    .purchase-flag.delivery.livree .purchase-pill { background:#e3f4e8; color:#1d6b38; }
+    .purchase-flag.delivery.partielle .purchase-pill { background:#fff0d6; color:#814800; }
+    .purchase-flag.delivery .purchase-pill.bl-return { background:#fde8e4; color:#8f2d22; }
+    .month-summary { display:flex; flex-wrap:wrap; gap:8px 18px; font-size:14px; color:#36506a; margin:0 0 14px; }
+    .month-summary strong { color:#16354f; }
+    .month-chart { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)) minmax(0,1.8fr); gap:6px; align-items:end; height:190px; padding:0 2px; border-bottom:1px solid #cfdbe6; }
+    .month-bar { position:relative; display:flex; align-items:flex-end; justify-content:center; height:100%; min-width:0; padding:0; border:0; background:none; cursor:pointer; font:inherit; }
+    .month-bar:disabled { cursor:default; }
+    .month-bar .month-value { position:absolute; left:50%; transform:translateX(-50%); font-size:11px; color:#536575; white-space:nowrap; }
+    .month-bar[aria-pressed="true"] .month-value { color:#155f99; font-weight:700; }
+    .month-bar .month-fill { display:block; width:100%; max-width:42px; min-height:2px; border-radius:6px 6px 0 0; background:#8fbbe0; transition:background .15s; }
+    .month-bar:hover .month-fill, .month-bar[aria-pressed="true"] .month-fill { background:#155f99; }
+    .month-bar.future .month-fill { background:#edf0f3; }
+    .month-labels { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)) minmax(0,1.8fr); gap:6px; padding:6px 2px 0; }
+    .month-labels span.total { color:#16354f; font-weight:700; }
+    .month-total { display:flex; flex-direction:column; justify-content:center; align-items:center; gap:2px; height:100%; min-width:0; margin-left:4px; padding:0 2px; border:0; border-left:1px dashed #b9cad9; background:none; cursor:pointer; font:inherit; text-align:center; }
+    .month-total strong { font-size:16px; color:#16354f; white-space:nowrap; }
+    .month-total small { font-size:11px; color:#536575; }
+    .month-total .short { display:none; }
+    .month-total[aria-pressed="true"] strong { color:#155f99; text-decoration:underline; text-underline-offset:4px; }
+    .month-labels span { text-align:center; font-size:12px; color:#536575; }
+    .month-labels span.current { color:#155f99; font-weight:700; }
+    .month-detail { margin:12px 0 0; padding:10px 12px; border-radius:8px; background:#f4f7fa; font-size:14px; line-height:1.5; }
+    .purchase-controls { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:16px 0 12px; }
+    .purchase-controls label { font-size:14px; font-weight:700; }
+    .purchase-controls select { min-height:40px; padding:8px 30px 8px 10px; border:1px solid #acc6df; border-radius:8px; background:#fff; font-size:15px; color:#16354f; }
+    .purchase-controls .account-refresh { margin-left:auto; }
+    .purchase-types { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
+    .purchase-type { flex:1; min-height:44px; padding:9px 10px; border:1px solid #dbe5ed; border-radius:8px; background:#f3f6f9; color:#334b5f; font-size:14px; cursor:pointer; }
+    .purchase-type[aria-pressed="true"] { background:#e7f2fc; border-color:#155f99; color:#155f99; font-weight:700; }
+    .purchase-type span { display:block; font-size:12px; margin-top:4px; }
+    .purchase-summary { font-size:14px; line-height:1.55; margin:14px 0; }
+    .purchase-pagination { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:9px; margin:16px 0 0; }
+    .purchase-pagination button { border:1px solid #acc6df; border-radius:8px; background:#fff; color:#15558b; padding:9px 12px; min-height:40px; cursor:pointer; }
+    .purchase-pagination button:disabled { opacity:.5; cursor:default; }
+    .purchase-pagination span { font-size:13px; color:#536575; }
+    .purchase-return { color:#814800; }
+    #achats-documents .delivery-table th { white-space:nowrap; }
+    @media (min-width:601px) { #achats-documents .delivery-table td[data-label="Montant TTC"] > div, #achats-documents .delivery-table td[data-label="Statut"] > div { white-space:nowrap; } }
+    @media (max-width:600px) {
+      .purchase-type { flex-basis:100%; display:flex; align-items:center; justify-content:space-between; text-align:left; }
+      .purchase-type span { margin-top:0; margin-left:8px; }
+      .purchase-controls .account-refresh { margin-left:0; }
+      .purchase-pagination span { flex-basis:100%; text-align:center; order:-1; }
+      .purchase-pagination button { flex:1; }
+      .client-welcome { padding:14px; }
+      .welcome-text { font-size:14px; }
+      .month-chart { height:150px; gap:3px; }
+      .month-labels { gap:3px; }
+      .month-bar .month-value { display:none; }
+      .month-labels span { font-size:10px; }
+      .month-total strong { font-size:12px; }
+      .month-total .full { display:none; }
+      .month-total .short { display:inline; }
+      .month-total small { font-size:9px; }
+    }
+    @media (max-width:600px) {
+      header.header-top { gap:10px; }
+      .header-top .banner { width:210px; max-width:75%; margin:0; }
+      #page-title { font-size:20px; margin-top:16px; }
+      .account-box { padding:13px; }
+      .account-heading h3, .account-box h3 { font-size:16px; }
+      .account-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 10px; }
+      .account-metrics .account-metric:last-child { grid-column:1 / -1; }
+      .account-metric strong { font-size:21px; }
+      .tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+      .tab-button { padding:10px 7px; font-size:13px; }
+      .conditions-grid { grid-template-columns:1fr; }
+      .delivery-table, .delivery-table tbody, .delivery-table tr, .delivery-table td { display:block; width:auto; }
+      .delivery-table thead { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+      .delivery-table tr { border:1px solid #dbe5ed; border-radius:9px; margin-bottom:12px; padding:7px 10px; }
+      .delivery-table td { border:0; display:grid; grid-template-columns:43% 1fr; gap:8px; padding:7px 0; font-size:13px; }
+      .delivery-table td::before { content:attr(data-label); color:#536575; font-weight:400; }
+      .delivery-table td > div { min-width:0; overflow-wrap:anywhere; }
+    }
   </style>
 </head>
 <body>
@@ -299,10 +425,38 @@
       <!-- remplace par ton vrai numéro -->
     </div>
 
-
+  </div>
 </header>
 
-  <h2 id="page-title">Chargement...</h2>
+  <div class="client-welcome">
+    <h2 id="page-title">Bienvenue</h2>
+    <p class="welcome-text">Merci pour votre confiance. Votre espace AquaWorld réunit votre compte, nos tarifs, vos ristournes et l’historique de vos achats, toujours à jour.</p>
+    <div class="welcome-tags">
+      <span id="client-categorie" class="client-category" hidden></span>
+      <span id="welcome-ristourne" class="welcome-tag" hidden></span>
+    </div>
+  </div>
+
+  <nav class="tabs" role="tablist" aria-label="Votre fiche client">
+    <button type="button" class="tab-button active" id="nav-compte" role="tab" data-tab="tab-info" aria-controls="tab-info" aria-selected="true" tabindex="0">Mon compte</button>
+    <button type="button" class="tab-button" id="nav-catalogue" role="tab" data-tab="tab-catalogue" aria-controls="tab-catalogue" aria-selected="false" tabindex="-1">Catalogue et tarifs</button>
+    <button type="button" class="tab-button" id="nav-ristournes" role="tab" data-tab="tab-ristournes" aria-controls="tab-ristournes" aria-selected="false" tabindex="-1">Mes ristournes</button>
+    <button type="button" class="tab-button" id="nav-achats" role="tab" data-tab="tab-achats" aria-controls="tab-achats" aria-selected="false" tabindex="-1">Mes achats</button>
+  </nav>
+
+  <section id="tab-info" class="tab-content active" role="tabpanel" aria-labelledby="nav-compte" tabindex="0">
+  <section id="compte-resume" class="account-box account-summary" aria-labelledby="compte-resume-titre" aria-busy="true">
+    <div class="account-heading">
+      <h3 id="compte-resume-titre">Situation de votre dette</h3>
+      <button id="compte-actualiser" type="button" class="account-refresh" disabled>Actualiser</button>
+    </div>
+    <div id="compte-resume-contenu" aria-live="polite"><p class="account-muted">Chargement de votre situation…</p></div>
+    <div id="compte-actualisation" class="account-updated" role="status"></div>
+  </section>
+    <div id="compte-conditions" class="account-box"><h3>Mes conditions de paiement</h3><p class="account-muted">Chargement…</p></div>
+    <div id="compte-livraisons" class="account-box"><h3>Mes livraisons à régler</h3><p class="account-muted">Chargement…</p></div>
+  </section>
+  <section id="tab-catalogue" class="tab-content" role="tabpanel" aria-labelledby="nav-catalogue" tabindex="0" hidden>
   <div id="catalogue">
     <div class="cat-box">
       <h3>🔍 Rechercher un article</h3>
@@ -339,115 +493,562 @@
   </div>
   <div id="links-content"></div>
 
-  <div class="tabs">
-    <div class="tab-button active" onclick="showTab('tab-info')">ℹ️ Info</div>
-    <div class="tab-button" onclick="showTab('tab-ventes')">💰 Total Ventes</div>
-    <div class="tab-button" onclick="showTab('tab-groupes')">📦 Quantité par Groupe</div>
-  </div>
-
-  <div id="tab-info" class="tab-content active">
-    <div id="info-content">Chargement des informations personnalisées...</div>
-  </div>
-
-  <div id="tab-ventes" class="tab-content">
-    <div id="summary"></div>
-    <canvas id="ristourneChart"></canvas>
-    <div id="paliers_table"></div>
-  </div>
-
-  <div id="tab-groupes" class="tab-content">
-    <h3 id="group-title">Quantité par Groupe d'Articles</h3>
-    <div id="group-navigation"></div>
-    <canvas id="groupChart"></canvas>
-    <div id="group_table"></div>
-  </div>
+  </section>
+  <section id="tab-ristournes" class="tab-content" role="tabpanel" aria-labelledby="nav-ristournes" tabindex="0" hidden>
+    <div id="ristourne-active-content" class="account-box"><h3>Ma ristourne disponible</h3><p class="account-muted">Chargement…</p></div>
+    <div class="account-box">
+      <div id="ristourne-future-summary"><h3>Ma ristourne pour l’année prochaine</h3><p class="account-muted">Chargement…</p></div>
+      <div id="paliers_table"></div>
+    </div>
+    <div id="info-content">Chargement des informations personnalisées…</div>
+  </section>
+  <section id="tab-achats" class="tab-content" role="tabpanel" aria-labelledby="nav-achats" tabindex="0" hidden>
+    <div class="account-box" id="achats-mensuels" aria-labelledby="mensuel-titre">
+      <h3 id="mensuel-titre">Mes achats mensuels</h3>
+      <p class="account-muted" id="mensuel-legende">Le graphique se charge avec votre historique.</p>
+      <div id="mensuel-contenu"></div>
+    </div>
+    <div class="account-box" id="achats-historique" aria-labelledby="achats-titre" aria-busy="false">
+      <h3 id="achats-titre">Mon historique d’achats</h3>
+      <p class="account-muted" id="achats-periode">Consultez vos commandes, bons de livraison et factures de l’année.</p>
+      <div class="purchase-controls">
+        <label for="achats-annee">Année</label>
+        <select id="achats-annee" disabled><option>Chargement…</option></select>
+        <button id="achats-actualiser" type="button" class="account-refresh" disabled>Actualiser l’historique</button>
+      </div>
+      <div class="purchase-types" role="group" aria-label="Type de document">
+        <button type="button" class="purchase-type" data-document="commandes" aria-pressed="true">Commandes<span id="achats-nombre-commandes"></span></button>
+        <button type="button" class="purchase-type" data-document="livraisons" aria-pressed="false">Bons de livraison<span id="achats-nombre-livraisons"></span></button>
+        <button type="button" class="purchase-type" data-document="factures" aria-pressed="false">Factures<span id="achats-nombre-factures"></span></button>
+      </div>
+      <div id="achats-resume" class="purchase-summary"></div>
+      <div id="achats-documents"><p class="account-muted">L’historique se charge à l’ouverture de cet onglet.</p></div>
+      <div class="purchase-pagination" aria-label="Pagination de l’historique">
+        <button type="button" id="achats-precedent" disabled>Précédent</button>
+        <span id="achats-page"></span>
+        <button type="button" id="achats-suivant" disabled>Suivant</button>
+      </div>
+      <div id="achats-actualisation" class="account-updated" role="status" aria-live="polite"></div>
+    </div>
+  </section>
 </div>
 
 <script>
-/* ---------- FLAG MOBILE (affichage uniquement) ---------- */
-const IS_MOBILE = window.matchMedia("(max-width: 600px)").matches;
-
 /* ---------- INIT / AUTH ---------- */
+const CLIENT_SESSION = { token:null, expired:false, accountRequest:0, infoRequest:0 };
+
+function expireClientSession() {
+  if (CLIENT_SESSION.expired) return;
+  CLIENT_SESSION.expired = true;
+  CLIENT_SESSION.accountRequest++;
+  CLIENT_SESSION.infoRequest++;
+  PURCHASES.request++;
+  document.querySelector('.container').innerHTML = '<p>Votre session a expiré. <a href="/client_login">Veuillez vous reconnecter.</a></p>';
+  window.location.replace('/client_login');
+}
+function sessionIsCurrent(token) {
+  return !CLIENT_SESSION.expired && CLIENT_SESSION.token === token;
+}
+function authenticationFailure(response, data) {
+  return response.status === 401 || response.status === 403 ||
+    ['AuthenticationError', 'PermissionError'].includes(data && data.exc_type);
+}
 
 document.addEventListener('DOMContentLoaded', () => {
-  const urlParams = new URLSearchParams(window.location.search);
-  const token = urlParams.get('token');
-
-  if (!token) {
-    alert("Session expirée. Veuillez vous reconnecter.");
-    window.location.href = '/client_login';
-    return;
-  }
+  initAccountTabs();
+  const token = new URLSearchParams(window.location.search).get('token');
+  CLIENT_SESSION.token = token;
+  if (!token) { expireClientSession(); return; }
+  document.getElementById('compte-actualiser').addEventListener('click', () => refreshAccount(token));
 
   fetch(`/api/method/booking_ristourne.ristourne.check_token_validity?token=${encodeURIComponent(token)}`)
     .then(r => r.json())
     .then(data => {
-      if (!data.message || data.message.status !== 'valid') {
-        alert("Session expirée. Veuillez vous reconnecter.");
-        window.location.href = '/client_login';
-      } else {
-        const customer = data.message.customer_name;
-        document.getElementById('page-title').textContent = `Fiche client – ${customer}`;
-
-        loadInfoMessage(token);
-
-        // log connexion (optionnel)
-        fetch(`/api/method/booking_ristourne.ristourne.log_customer_login?token=${encodeURIComponent(token)}`)
-          .catch(()=>{});
-
-        loadDashboard(token);
-        initCatalogue(customer, token);
-
-        // ping régulier
-        setInterval(() => {
-          fetch(`/api/method/booking_ristourne.ristourne.check_token_validity?token=${encodeURIComponent(token)}`)
-            .then(r => r.json())
-            .then(d => {
-              if (!d.message || d.message.status !== 'valid') {
-                alert("Session expirée pendant votre session. Veuillez vous reconnecter.");
-                window.location.href = '/client_login';
-              }
-            })
-            .catch(() => {
-              alert("Erreur de vérification. Déconnexion forcée.");
-              window.location.href = '/client_login';
-            });
-        }, 2 * 60 * 1000);
-      }
+      if (!data.message || data.message.status !== 'valid') { expireClientSession(); return; }
+      const customer = data.message.customer_name;
+      setGreeting(customer);
+      refreshAccount(token);
+      // Trace de connexion conservée comme sur la fiche existante.
+      fetch(`/api/method/booking_ristourne.ristourne.log_customer_login?token=${encodeURIComponent(token)}`).catch(() => {});
+      initPurchaseHistory(token);
+      loadDashboard(token);
+      initCatalogue(customer, token);
+      setInterval(() => {
+        fetch(`/api/method/booking_ristourne.ristourne.check_token_validity?token=${encodeURIComponent(token)}`)
+          .then(r => r.json()).then(d => {
+            if (!d.message || d.message.status !== 'valid') expireClientSession();
+          }).catch(() => { /* Une coupure réseau n’invalide pas une session. */ });
+      }, 2 * 60 * 1000);
     })
     .catch(() => {
-      alert("Erreur de vérification. Veuillez vous reconnecter.");
-      window.location.href = '/client_login';
+      document.getElementById('page-title').textContent = 'Connexion momentanément indisponible';
+      document.getElementById('compte-resume-contenu').innerHTML = '<p class="account-error">Impossible de vérifier votre session. Rechargez cette page pour réessayer.</p>';
+      document.getElementById('compte-resume').setAttribute('aria-busy', 'false');
+      accountUnavailable();
     });
 });
 
+function initAccountTabs() {
+  const tabs = [...document.querySelectorAll('.tab-button')];
+  tabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => showTab(tab.dataset.tab));
+    tab.addEventListener('keydown', event => {
+      let next;
+      if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+      if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+      if (event.key === 'Home') next = 0;
+      if (event.key === 'End') next = tabs.length - 1;
+      if (next === undefined) return;
+      event.preventDefault();
+      showTab(tabs[next].dataset.tab);
+      tabs[next].focus();
+    });
+  });
+}
 function showTab(tabId) {
-  document.querySelectorAll('.tab-button').forEach(b => b.classList.remove('active'));
-  document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-  document.querySelector(`[onclick="showTab('${tabId}')"]`).classList.add('active');
-  document.getElementById(tabId).classList.add('active');
+  const target = document.getElementById(tabId);
+  if (!target || !target.classList.contains('tab-content')) return;
+  document.querySelectorAll('.tab-button').forEach(button => {
+    const active = button.dataset.tab === tabId;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
+  });
+  document.querySelectorAll('.tab-content').forEach(panel => {
+    const active = panel.id === tabId;
+    panel.hidden = !active;
+    panel.classList.toggle('active', active);
+  });
+  if (tabId === 'tab-achats' && PURCHASES.token && !PURCHASES.loaded) loadPurchaseHistory();
 }
 
-/* ---------- INFO MESSAGE ---------- */
-
-function loadInfoMessage(token) {
-  fetch(`/api/method/booking_ristourne.ristourne.get_info_message?token=${encodeURIComponent(token)}`)
-    .then(r => r.json())
-    .then(data => {
-      if (data.message && data.message.message) {
-        document.getElementById('info-content').innerHTML = data.message.message;
-      } else if (data.message) {
-        document.getElementById('info-content').innerHTML = data.message;
-      } else {
-        document.getElementById('info-content').innerHTML = '<p>Erreur lors du chargement des informations personnalisées.</p>';
-      }
-      if (data.message && data.message.links_html) {
-        document.getElementById('links-content').innerHTML = data.message.links_html;
-      }
-    })
-    .catch(() => {
-      document.getElementById('info-content').innerHTML = '<p>Erreur lors du chargement des informations personnalisées.</p>';
+/* ---------- SITUATION DU COMPTE : API PUBLIQUE LIMITÉE AU TOKEN ---------- */
+function accountNumber(value) {
+  return value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value)) ? Number(value) : null;
+}
+function accountMoney(value) {
+  const number = accountNumber(value);
+  return number === null ? 'Non renseigné' : number.toLocaleString('fr-FR', {minimumFractionDigits:3, maximumFractionDigits:3}) + ' DT';
+}
+function accountDate(value, withTime = false) {
+  if (!value) return 'À confirmer';
+  const match = String(value).match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+  if (!match) return 'À confirmer';
+  return `${match[3]}/${match[2]}/${match[1]}` + (withTime && match[4] ? ` à ${match[4]}:${match[5]}` : '');
+}
+function accountMetric(label, value) {
+  return `<div class="account-metric"><span>${esc(label)}</span><strong>${esc(accountMoney(value))}</strong></div>`;
+}
+function refreshAccount(token) {
+  loadAccountSituation(token);
+  loadInfoMessage(token);
+}
+function accountUnavailable() {
+  document.getElementById('client-categorie').hidden = true;
+  document.getElementById('welcome-ristourne').hidden = true;
+  document.getElementById('compte-conditions').innerHTML = '<h3>Mes conditions de paiement</h3><p class="account-muted">Conditions momentanément indisponibles.</p>';
+  document.getElementById('compte-livraisons').innerHTML = '<h3>Mes livraisons à régler</h3><p class="account-muted">Détail momentanément indisponible.</p>';
+  document.getElementById('ristourne-active-content').innerHTML = '<h3>Ma ristourne disponible</h3><p class="account-muted">Le montant et l’état de votre ristourne ne peuvent pas être vérifiés pour le moment.</p>';
+}
+async function loadAccountSituation(token) {
+  const requestId = ++CLIENT_SESSION.accountRequest;
+  const current = () => sessionIsCurrent(token) && requestId === CLIENT_SESSION.accountRequest;
+  const summary = document.getElementById('compte-resume');
+  const refresh = document.getElementById('compte-actualiser');
+  summary.setAttribute('aria-busy', 'true');
+  refresh.disabled = true;
+  refresh.textContent = 'Actualisation…';
+  document.getElementById('compte-actualisation').textContent = 'Actualisation en cours…';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch('/api/method/booking_ristourne.fiche_paiements.situation', {
+      method:'POST', credentials:'same-origin', signal:controller.signal,
+      headers:{'Content-Type':'application/x-www-form-urlencoded', 'X-Frappe-CSRF-Token':CSRF_TOKEN},
+      body:new URLSearchParams({token}).toString()
     });
+    const data = await response.json();
+    if (!current()) return;
+    if (authenticationFailure(response, data)) { expireClientSession(); return; }
+    if (!response.ok || !data.message || !data.message.dette || !data.message.ristourne) throw new Error('Situation indisponible');
+    renderAccountSituation(data.message);
+  } catch (error) {
+    if (!current()) return;
+    document.getElementById('compte-resume-contenu').innerHTML = '<p class="account-error">Votre situation est momentanément indisponible. Actualisez pour réessayer.</p>';
+    document.getElementById('compte-actualisation').textContent = 'Actualisation impossible : les montants ne sont pas affichés.';
+    accountUnavailable();
+  } finally {
+    clearTimeout(timeout);
+    if (current()) {
+      summary.setAttribute('aria-busy', 'false');
+      refresh.disabled = false;
+      refresh.textContent = 'Actualiser';
+    }
+  }
+}
+function renderAccountSituation(situation) {
+  if (situation.client && situation.client.nom) setGreeting(situation.client.nom);
+  const category = document.getElementById('client-categorie');
+  category.textContent = situation.groupe ? 'Catégorie : ' + situation.groupe : '';
+  category.hidden = !situation.groupe;
+  const ceiling = situation.plafond;
+  const debt = situation.dette;
+  let content = '';
+  if (ceiling) {
+    const reached = !!ceiling.atteint, exceeded = !!ceiling.depasse;
+    const limit = accountNumber(ceiling.montant);
+    const statuses = {depasse:'Plafond dépassé', atteint:'Plafond atteint', a_rapprocher:'Situation à vérifier', comptant:'Aucun crédit disponible', disponible:'Plafond disponible'};
+    const status = statuses[ceiling.etat] || 'Situation à vérifier';
+    content += '<div class="account-metrics">' + accountMetric('Plafond autorisé', ceiling.montant) +
+      accountMetric('Dette livrée', ceiling.dette_livree) + accountMetric('Crédit restant', ceiling.disponible) + '</div>';
+    content += `<span class="account-status${reached || exceeded ? ' warning' : limit === 0 || ceiling.etat === 'a_rapprocher' ? ' neutral' : ''}">${status}</span>`;
+    const used = accountNumber(ceiling.taux_utilisation);
+    if (limit > 0 && used !== null) {
+      content += `<div class="credit-meter${reached || exceeded ? ' warning' : ''}" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, used))}%"></span></div><div class="account-muted">${esc(used.toLocaleString('fr-FR', {maximumFractionDigits:1}))} % du plafond utilisé</div>`;
+    }
+    content += '<p class="account-muted">Seules les dettes des commandes livrées consomment votre plafond.</p>';
+    if (reached || exceeded) content += '<p class="account-notice">Merci de régulariser votre compte pour retrouver une marge disponible.</p>';
+  } else {
+    content += '<div class="account-metrics">' + accountMetric('Dette livrée', debt.livree) + '</div><p class="account-muted">Aucun plafond de dette n’est renseigné pour votre compte.</p>';
+  }
+  document.getElementById('compte-resume-contenu').innerHTML = content;
+  document.getElementById('compte-actualisation').textContent = situation.mis_a_jour ? 'Mis à jour le ' + accountDate(situation.mis_a_jour, true) : 'Situation actualisée';
+  renderAccountConditions(situation.conditions);
+  renderAccountDeliveries(debt, situation.livraisons || []);
+  renderAccountRebate(situation.ristourne);
+}
+function renderAccountConditions(conditions) {
+  let html = '<h3>Mes conditions de paiement</h3>';
+  if (!conditions) {
+    html += '<p class="account-muted">Aucune règle de délai n’est renseignée pour votre compte. Contactez votre interlocuteur habituel pour vos conditions.</p>';
+  } else {
+    const deadline = value => accountNumber(value) === null ? 'À confirmer' : `${esc(value)} jours maximum`;
+    if (conditions.type_profil === 'tiers') {
+      const delais = conditions.delais_tranches || [];
+      const depart = conditions.depart_delai === 'fin_mois' ? 'la fin du mois de chaque livraison' : 'la date réelle de chaque livraison';
+      html += `<p><strong>${esc(conditions.libelle_profil || 'Paiement en trois échéances')}</strong></p><p class="account-muted">Les échéances partent de ${depart}.</p>`;
+      html += '<div class="conditions-grid">' + [0,1,2].map(i => `<div class="condition"><strong>${i === 2 ? 'Solde' : '1/3 du montant livré'}</strong><span>${deadline(delais[i])} après ${conditions.depart_delai === 'fin_mois' ? 'la fin du mois de livraison' : 'la livraison'}</span></div>`).join('') + '</div>';
+      html += '<p class="account-muted">Les deux premiers tiers et le solde couvrent 100 % du montant. Le solde reprend l’ajustement au millime.</p>';
+    } else {
+      html += '<p class="account-muted">Les délais commencent à la date réelle de livraison de chaque bon de livraison (BL).</p>';
+      html += '<div class="conditions-grid"><div class="condition"><strong>Remise du règlement de la dette (chèque ou traite)</strong><span>' + deadline(conditions.jours_sans_papier) + ' après livraison</span></div><div class="condition"><strong>Réception à la banque</strong><span>' + deadline(conditions.jours_banque) + ' après livraison</span></div></div>';
+    }
+    html += '<p class="account-muted">Un chèque ou un effet remis ne vaut pas encore paiement reçu à la banque. Les espèces sont prises en compte dès leur réception.</p>';
+    if (conditions.accord_personnalise) html += '<p class="account-muted">Un accord de paiement personnalisé s’applique à votre compte' + (conditions.valable_jusqu_au ? ' jusqu’au ' + accountDate(conditions.valable_jusqu_au) : '') + '.</p>';
+  }
+  document.getElementById('compte-conditions').innerHTML = html;
+}
+function accountDeliverySchedule(delivery) {
+  if (delivery.type_profil !== 'tiers') {
+    return `<div>Chèque ou traite à remettre : <strong>${accountDate(delivery.limite_sans_papier)}</strong></div><div style="margin-top:7px">Reçu à la banque : <strong>${accountDate(delivery.limite_banque)}</strong></div>`;
+  }
+  const deadlines = Array.isArray(delivery.echeances) ? delivery.echeances : [];
+  let html = `<div class="account-muted">Départ : ${delivery.depart_delai === 'fin_mois' ? 'fin du mois de livraison' : 'livraison'}${delivery.date_base_echeances ? ' · ' + accountDate(delivery.date_base_echeances) : ''}</div>`;
+  if (!delivery.echeances_fiables) html += '<p class="account-notice">Répartition des échéances en vérification. Le solde du BL reste affiché séparément.</p>';
+  if (!deadlines.length) return html + '<p class="account-muted">Échéances à vérifier.</p>';
+  const labels = {couverte:'Échéance couverte',delai:'Dans les délais',hors:'À régulariser',a_rapprocher:'À vérifier',sous_seuil:'Petit solde à régler'};
+  return html + deadlines.map((deadline,index) => {
+    const restant = delivery.echeances_fiables ? accountNumber(deadline.montant_restant) : null;
+    return `<div class="delivery-installment"><strong>${index === 2 ? 'Solde' : '1/3'} · ${accountDate(deadline.limite)}</strong>${delivery.echeances_fiables && accountNumber(deadline.montant_initial) !== null ? `<div>Montant prévu : ${esc(accountMoney(deadline.montant_initial))}</div>` : ''}<div>Reste à régler : ${restant === null ? 'À vérifier' : esc(accountMoney(restant))}</div><span class="${deadline.etat === 'hors' ? 'late' : 'account-muted'}">${esc(labels[deadline.etat] || 'À vérifier')}</span></div>`;
+  }).join('');
+}
+function renderAccountDeliveries(debt, deliveries) {
+  let html = '<h3>Mes livraisons à régler</h3><p class="account-muted">Soldes restant à régler, après les paiements reconnus. Les échéances suivent les conditions applicables à chaque livraison.</p>';
+  if (deliveries.length) {
+    html += '<table class="delivery-table"><thead><tr><th scope="col">Bon de livraison</th><th scope="col">Solde à régler</th><th scope="col">Échéances</th><th scope="col">Situation</th></tr></thead><tbody>';
+    html += deliveries.map(delivery => {
+      const late = delivery.etat === 'hors' || delivery.etat === 'retard';
+      const states = {couverte:'Échéances couvertes', delai:'Dans les délais', ok:'Dans les délais', hors:'À régulariser', retard:'Retard constaté', sous_seuil:'Petit solde à régler', a_verifier:'À vérifier', a_rapprocher:'À vérifier', sans_regle:'Délai à confirmer'};
+      const state = states[delivery.etat] || (late ? 'En retard' : 'À vérifier');
+      return `<tr><td data-label="Bon de livraison"><div><strong>${esc(delivery.bl || 'Livraison à confirmer')}</strong><small>Livré le ${accountDate(delivery.livree_le)}</small></div></td><td data-label="Solde à régler"><div>${esc(accountMoney(delivery.montant))}</div></td><td data-label="Échéances"><div>${accountDeliverySchedule(delivery)}</div></td><td data-label="Situation"><div class="${late ? 'late' : ''}">${esc(state)}</div></td></tr>`;
+    }).join('') + '</tbody></table>';
+  } else {
+    html += accountNumber(debt.livree) === 0 ? '<p>Aucune dette livrée à régler actuellement.</p>' : '<p class="account-notice">Le détail de votre dette livrée est à vérifier avec votre interlocuteur habituel.</p>';
+  }
+  if (accountNumber(debt.non_livree) > 0) html += `<p class="account-muted">Commandes non livrées : <strong>${esc(accountMoney(debt.non_livree))}</strong>. Elles ne consomment pas votre plafond.</p>`;
+  if (accountNumber(debt.en_verification) > 0) html += `<p class="account-notice">Montant en vérification : <strong>${esc(accountMoney(debt.en_verification))}</strong>. Ce montant est présenté séparément, dans l’attente de sa vérification.</p>`;
+  document.getElementById('compte-livraisons').innerHTML = html;
+}
+/* Accueil : « Bonjour » le jour, « Bonsoir » à partir de 18 h (heure du téléphone du client). */
+function setGreeting(name) {
+  if (!name) return;
+  const moment = new Date().getHours() >= 18 ? 'Bonsoir' : 'Bonjour';
+  document.getElementById('page-title').textContent = moment + ' ' + name + ' 👋';
+}
+/* Rappel de la ristourne dans l’accueil, seulement quand elle est utilisable sur une commande. */
+function renderWelcomeRebate(rebate) {
+  const tag = document.getElementById('welcome-ristourne');
+  const amount = rebate ? accountNumber(rebate.disponible) : null;
+  if (!rebate || !rebate.active || rebate.utilisation_suspendue || !(amount > 0)) { tag.hidden = true; return; }
+  tag.innerHTML = '🎁 Ristourne disponible : <strong>' + esc(accountMoney(amount)) + '</strong>';
+  tag.hidden = false;
+}
+function renderAccountRebate(rebate) {
+  renderWelcomeRebate(rebate);
+  let html = '<h3>Ma ristourne disponible' + (rebate.annee ? ' · ' + esc(rebate.annee) : '') + '</h3>';
+  if (rebate.active) {
+    html += `<p class="rebate-amount"><span>Disponible</span>${esc(accountMoney(rebate.disponible))}</p>`;
+    html += `<span class="account-status${rebate.utilisation_suspendue ? ' warning' : ''}">${rebate.utilisation_suspendue ? 'Utilisation suspendue' : 'Utilisation disponible'}</span>`;
+    if (rebate.utilisation_suspendue) html += '<p class="account-notice">Votre ristourne reste disponible et sera de nouveau utilisable dès régularisation.</p>';
+    html += `<p class="account-muted">Montant annuel : ${esc(accountMoney(rebate.montant_annuel))}<br>Déjà utilisé : ${esc(accountMoney(rebate.utilisee))}</p>`;
+  } else {
+    html += '<p class="account-muted">Aucune ristourne active actuellement.</p>';
+  }
+  document.getElementById('ristourne-active-content').innerHTML = html;
+}
+
+/* ---------- HISTORIQUE ANNUEL : DOCUMENTS DU CLIENT AUTHENTIFIÉ ---------- */
+const PURCHASE_TYPES = {commandes:'Commandes', livraisons:'Bons de livraison', factures:'Factures'};
+const PURCHASES = {token:null, request:0, loaded:false, year:null, type:'commandes', page:1, periodChanged:false};
+
+function initPurchaseHistory(token) {
+  PURCHASES.token = token;
+  document.getElementById('achats-annee').addEventListener('change', event => {
+    loadPurchaseHistory({year:Number(event.target.value), page:1});
+  });
+  document.querySelectorAll('.purchase-type').forEach(button => {
+    button.addEventListener('click', () => loadPurchaseHistory({type:button.dataset.document, page:1}));
+  });
+  document.getElementById('achats-precedent').addEventListener('click', () => loadPurchaseHistory({page:PURCHASES.page - 1}));
+  document.getElementById('achats-suivant').addEventListener('click', () => loadPurchaseHistory({page:PURCHASES.page + 1}));
+  document.getElementById('achats-actualiser').addEventListener('click', () => loadPurchaseHistory({page:1}));
+  if (!document.getElementById('tab-achats').hidden) loadPurchaseHistory();
+}
+function purchaseMoney(value, currency) {
+  const number = accountNumber(value);
+  if (number === null) return 'Montant non renseigné';
+  return number.toLocaleString('fr-FR', {minimumFractionDigits:3, maximumFractionDigits:3}) + ' ' + (currency === 'TND' ? 'DT' : currency || 'Devise à confirmer');
+}
+async function loadPurchaseHistory(options = {}) {
+  if (!PURCHASES.token || !sessionIsCurrent(PURCHASES.token)) return;
+  if (Object.prototype.hasOwnProperty.call(options, 'year')) PURCHASES.year = options.year;
+  if (options.type && Object.prototype.hasOwnProperty.call(PURCHASE_TYPES, options.type)) PURCHASES.type = options.type;
+  if (Number.isInteger(options.page) && options.page > 0) PURCHASES.page = options.page;
+  const query = {token:PURCHASES.token, type_document:PURCHASES.type, page:PURCHASES.page, taille:20};
+  if (PURCHASES.year !== null) query.annee = PURCHASES.year;
+  const requestId = ++PURCHASES.request;
+  const current = () => sessionIsCurrent(query.token) && requestId === PURCHASES.request;
+  const box = document.getElementById('achats-historique');
+  const refresh = document.getElementById('achats-actualiser');
+  box.setAttribute('aria-busy', 'true');
+  refresh.disabled = true;
+  document.getElementById('achats-precedent').disabled = true;
+  document.getElementById('achats-suivant').disabled = true;
+  document.getElementById('achats-page').textContent = '';
+  document.getElementById('achats-resume').textContent = '';
+  document.getElementById('achats-documents').innerHTML = '<p class="account-muted">Chargement de votre historique…</p>';
+  document.getElementById('achats-actualisation').textContent = 'Chargement des ' + PURCHASE_TYPES[query.type_document].toLowerCase() + '…';
+  document.querySelectorAll('.purchase-type').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.document === query.type_document));
+    document.getElementById('achats-nombre-' + button.dataset.document).textContent = '';
+  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch('/api/method/booking_ristourne.fiche_achats.historique', {
+      method:'POST', credentials:'same-origin', signal:controller.signal,
+      headers:{'Content-Type':'application/x-www-form-urlencoded', 'X-Frappe-CSRF-Token':CSRF_TOKEN},
+      body:new URLSearchParams(query).toString()
+    });
+    const data = await response.json();
+    if (!current()) return;
+    if (authenticationFailure(response, data)) { expireClientSession(); return; }
+    // Une page laissée ouverte au changement de période peut encore sélectionner
+    // une année désormais fermée. Le serveur fixe alors la période courante.
+    if (!response.ok && [400, 417].includes(response.status) && query.annee !== undefined) {
+      PURCHASES.periodChanged = true;
+      loadPurchaseHistory({year:null, page:1});
+      return;
+    }
+    const history = data.message;
+    if (!response.ok || !history || !Array.isArray(history.documents) || !Array.isArray(history.annees_disponibles) ||
+        !history.annees_disponibles.includes(history.annee) || history.type_document !== query.type_document ||
+        !history.pagination || !Number.isInteger(history.pagination.total) || history.pagination.total < 0) {
+      throw new Error('Historique indisponible');
+    }
+    PURCHASES.loaded = true;
+    PURCHASES.year = history.annee;
+    PURCHASES.page = history.pagination.page;
+    renderPurchaseHistory(history);
+  } catch (error) {
+    if (!current()) return;
+    PURCHASES.loaded = false;
+    document.getElementById('achats-documents').innerHTML = '<p class="account-error">Votre historique est momentanément indisponible. Utilisez « Actualiser l’historique » pour réessayer.</p>';
+    renderMonthlyChart(null);
+    document.getElementById('achats-actualisation').textContent = 'Actualisation impossible : aucun montant n’est affiché.';
+  } finally {
+    clearTimeout(timeout);
+    if (current()) {
+      box.setAttribute('aria-busy', 'false');
+      refresh.disabled = false;
+    }
+  }
+}
+/* Ristourne déduite et avoir utilisé sur une commande ou une facture : un petit message et la valeur en pastille.
+   Les montants viennent du serveur en monnaie de la société (0 quand il n’y en a pas). */
+/* Commande : livrée ou non, et ses bons de livraison en pastilles avec leur montant TTC. */
+const BL_SHOWN = 3;
+function deliveryFlag(doc) {
+  const l = doc.livraison;
+  if (!l || !Array.isArray(l.bons) || l.etat === 'sans_objet' || (l.etat === 'cloturee' && !l.bons.length)) return '';
+  if (l.etat === 'non_livree' && !l.bons.length) {
+    return '<span class="purchase-flag delivery non_livree"><span class="purchase-pill">Non livrée</span></span>';
+  }
+  const pct = Math.round(accountNumber(l.pourcentage) || 0);
+  const label = l.etat === 'livree' ? 'Livrée' : l.etat === 'partielle' ? 'Livrée à ' + pct + ' %' : 'Livraison';
+  const pills = l.bons.slice(0, BL_SHOWN).map(b =>
+    `<span class="purchase-pill${b.retour ? ' bl-return' : ''}" title="${esc((b.retour ? 'Retour du ' : 'Livré le ') + accountDate(b.date))}">${b.retour ? 'Retour ' : ''}${esc(b.reference)} · <span class="nowrap">${esc(purchaseMoney(b.montant_ttc, doc.devise))}</span></span>`);
+  if (l.bons.length > BL_SHOWN) pills.push(`<span class="purchase-pill">+ ${l.bons.length - BL_SHOWN} BL · <span class="nowrap">${esc(purchaseMoney(l.montant_livre, doc.devise))}</span> au total</span>`);
+  return `<span class="purchase-flag delivery ${esc(l.etat)}">${label} ${pills.join(' ')}</span>`;
+}
+function purchaseFlags(doc) {
+  const flags = [];
+  const delivery = deliveryFlag(doc);
+  if (delivery) flags.push(delivery);
+  if (accountNumber(doc.ristourne) > 0) {
+    flags.push(`<span class="purchase-flag rebate">Ristourne appliquée <span class="purchase-pill nowrap">−${esc(purchaseMoney(doc.ristourne, 'TND'))}</span></span>`);
+  }
+  if (accountNumber(doc.avoir) > 0) {
+    flags.push(`<span class="purchase-flag credit">Avoir utilisé <span class="purchase-pill nowrap">${esc(purchaseMoney(doc.avoir, 'TND'))}</span></span>`);
+  }
+  return flags.length ? '<span class="purchase-flags">' + flags.join('') + '</span>' : '';
+}
+
+/* ---------- ACHATS MENSUELS : UNE BARRE PAR MOIS (BL validés, HT, retours déduits) ---------- */
+const MONTH_CHART = {data:null, selected:null};
+const MONTH_SHORT = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc'];
+function compactMoney(value) {
+  const n = accountNumber(value) || 0;
+  if (Math.abs(n) >= 1000) return (n / 1000).toLocaleString('fr-FR', {maximumFractionDigits: Math.abs(n) >= 10000 ? 0 : 1}) + ' k';
+  return Math.round(n).toLocaleString('fr-FR');
+}
+function renderMonthlyChart(monthly) {
+  const legend = document.getElementById('mensuel-legende');
+  const box = document.getElementById('mensuel-contenu');
+  if (!monthly || !Array.isArray(monthly.mois) || monthly.mois.length !== 12) {
+    MONTH_CHART.data = null;
+    legend.textContent = 'Le graphique de vos achats est momentanément indisponible.';
+    box.innerHTML = '';
+    return;
+  }
+  MONTH_CHART.data = monthly;
+  const months = monthly.mois;
+  const past = months.filter(m => !m.a_venir);
+  const value = m => accountNumber(m.ht) || 0;
+  const max = Math.max(0, ...months.map(value));
+  legend.textContent = 'Vos achats livrés hors taxes, mois par mois : bons de livraison validés, retours déduits.';
+  if (!past.length || max <= 0) {
+    box.innerHTML = '<p>Aucun achat livré en ' + esc(monthly.annee) + ' pour le moment.</p>';
+    return;
+  }
+  const best = past.reduce((a, b) => value(b) > value(a) ? b : a);
+  const inProgress = months.find(m => m.en_cours);
+  const current = inProgress ? inProgress.mois : null;
+  // Par défaut : le dernier mois complet (un mois à peine entamé paraîtrait toujours faible).
+  const complete = past.filter(m => !m.en_cours);
+  const fallback = (complete.length ? complete : past)[(complete.length ? complete : past).length - 1].mois;
+  const kept = MONTH_CHART.selected && MONTH_CHART.selected.year === monthly.annee ? MONTH_CHART.selected.month : null;
+  const selected = kept === 'total' || (kept && past.some(m => m.mois === kept)) ? kept : fallback;
+  let html = '<div class="month-summary">'
+    + (accountNumber(monthly.moyenne_ht) > 0 ? `<span>Moyenne mensuelle : <strong>${esc(purchaseMoney(monthly.moyenne_ht, monthly.devise))}</strong></span>` : '')
+    + `<span>Meilleur mois : <strong>${esc(best.libelle)}</strong></span></div>`;
+  html += '<div class="month-chart" role="group" aria-label="Achats livrés par mois">' + months.map(m => {
+    const v = Math.max(0, value(m));
+    const height = m.a_venir ? 1 : Math.max(v > 0 ? 3 : 1, Math.round(v / max * 82));
+    const label = `${m.libelle} ${monthly.annee} : ${purchaseMoney(m.ht, monthly.devise)} HT, ${m.livraisons} livraison${m.livraisons > 1 ? 's' : ''}`;
+    return `<button type="button" class="month-bar${m.a_venir ? ' future' : ''}" data-mois="${m.mois}" aria-pressed="${m.mois === selected}"${m.a_venir ? ' disabled' : ''} aria-label="${esc(m.a_venir ? m.libelle + ' ' + monthly.annee + ' : à venir' : label)}">`
+      + `<span class="month-value" style="bottom:calc(${height}% + 4px)">${v > 0 ? esc(compactMoney(v)) : ''}</span>`
+      + `<span class="month-fill" style="height:${height}%"></span></button>`;
+  }).join('')
+    // À la fin : le total de l’année (sans barre, il écraserait l’échelle des mois).
+    + `<button type="button" class="month-total" data-mois="total" aria-pressed="${selected === 'total'}" aria-label="${esc('Total ' + monthly.annee + ' : ' + purchaseMoney(monthly.total_ht, monthly.devise) + ' HT')}">`
+    + `<strong class="full">${esc((accountNumber(monthly.total_ht) || 0).toLocaleString('fr-FR', {minimumFractionDigits:3, maximumFractionDigits:3}))}</strong>`
+    + `<strong class="short">${esc(compactMoney(monthly.total_ht))}</strong><small>DT HT</small></button></div>`;
+  html += '<div class="month-labels" aria-hidden="true">' + months.map((m, i) =>
+    `<span class="${m.mois === current ? 'current' : ''}">${MONTH_SHORT[i]}</span>`).join('') + '<span class="total">Total</span></div>';
+  const chosen = selected === 'total'
+    ? {libelle:'Total', ht:monthly.total_ht, livraisons:monthly.livraisons, total:true}
+    : months[selected - 1];
+  const average = accountNumber(monthly.moyenne_ht) || 0;
+  let compare = '';
+  if (chosen.total) {
+    compare = '';
+  } else if (chosen.en_cours) {
+    compare = ' · mois en cours';
+  } else if (average > 0 && value(chosen) > 0) {
+    const delta = Math.round((value(chosen) / average - 1) * 100);
+    compare = delta === 0 ? ' · dans votre moyenne' : ` · ${delta > 0 ? '+' : '−'}${Math.abs(delta)} % par rapport à votre moyenne`;
+  }
+  html += `<p class="month-detail" aria-live="polite"><strong>${esc(chosen.libelle)} ${esc(monthly.annee)}</strong> : ${esc(purchaseMoney(chosen.ht, monthly.devise))} HT`
+    + ` · ${chosen.livraisons} livraison${chosen.livraisons > 1 ? 's' : ''}${compare}</p>`;
+  box.innerHTML = html;
+  box.querySelectorAll('.month-bar:not([disabled]), .month-total').forEach(bar => bar.addEventListener('click', () => {
+    MONTH_CHART.selected = {year:monthly.annee, month:bar.dataset.mois === 'total' ? 'total' : Number(bar.dataset.mois)};
+    renderMonthlyChart(MONTH_CHART.data);
+  }));
+}
+
+function renderPurchaseHistory(history) {
+  renderMonthlyChart(history.mensuel);
+  const yearSelect = document.getElementById('achats-annee');
+  yearSelect.replaceChildren();
+  history.annees_disponibles.forEach(year => {
+    const option = document.createElement('option');
+    option.value = year;
+    option.textContent = year;
+    option.selected = year === history.annee;
+    yearSelect.appendChild(option);
+  });
+  yearSelect.disabled = history.annees_disponibles.length < 2;
+  document.getElementById('achats-periode').textContent = history.annees_disponibles.length > 1
+    ? 'L’année précédente reste consultable jusqu’au 30 juin. Choisissez une année et un type de document.'
+    : 'Seule l’année en cours est consultable. Choisissez un type de document.';
+  Object.keys(PURCHASE_TYPES).forEach(type => {
+    const summary = history.resumes && history.resumes[type];
+    document.getElementById('achats-nombre-' + type).textContent = summary && Number.isInteger(summary.nombre) ? '(' + summary.nombre + ')' : '';
+  });
+  const summary = history.resumes && history.resumes[history.type_document];
+  const label = PURCHASE_TYPES[history.type_document];
+  let recap = '<strong>' + esc(label) + ' · ' + esc(history.annee) + '</strong>';
+  if (summary && Array.isArray(summary.totaux) && summary.totaux.length) {
+    recap += '<br>Total annuel TTC : ' + summary.totaux.map(total => esc(purchaseMoney(total.montant_ttc, total.devise))).join(' · ');
+  }
+  document.getElementById('achats-resume').innerHTML = recap;
+  const documents = history.documents;
+  if (!documents.length) {
+    document.getElementById('achats-documents').innerHTML = history.pagination.total === 0
+      ? '<p>Aucun document dans cette catégorie pour ' + esc(history.annee) + '.</p>'
+      : '<p class="account-muted">Aucun document sur cette page. Actualisez l’historique pour revenir à la première page.</p>';
+  } else {
+    document.getElementById('achats-documents').innerHTML = '<table class="delivery-table"><thead><tr><th scope="col">Date</th><th scope="col">Référence</th><th scope="col">Montant TTC</th><th scope="col">Statut</th></tr></thead><tbody>' + documents.map(document =>
+      `<tr><td data-label="Date"><div>${accountDate(document.date)}</div></td><td data-label="Référence"><div><strong>${esc(document.reference || 'À confirmer')}</strong>${document.libelle ? `<small class="${document.retour ? 'purchase-return' : ''}">${esc(document.libelle)}</small>` : ''}${purchaseFlags(document)}</div></td><td data-label="Montant TTC"><div>${esc(purchaseMoney(document.montant_ttc, document.devise))}</div></td><td data-label="Statut"><div>${esc(document.statut || 'À confirmer')}</div></td></tr>`
+    ).join('') + '</tbody></table>';
+  }
+  const pagination = history.pagination;
+  document.getElementById('achats-page').textContent = pagination.total > 0 ? `Page ${pagination.page} sur ${pagination.pages} · ${pagination.total} document${pagination.total > 1 ? 's' : ''}` : '';
+  document.getElementById('achats-precedent').disabled = !pagination.precedente;
+  document.getElementById('achats-suivant').disabled = !pagination.suivante;
+  document.getElementById('achats-actualisation').textContent = (PURCHASES.periodChanged ? 'L’historique a été actualisé sur l’année en cours. ' : '') + 'Mis à jour le ' + accountDate(history.mis_a_jour, true);
+  PURCHASES.periodChanged = false;
+}
+
+/* ---------- HISTORIQUE RISTOURNE ET LIENS PDF EXISTANTS ---------- */
+async function loadInfoMessage(token) {
+  const requestId = ++CLIENT_SESSION.infoRequest;
+  const current = () => sessionIsCurrent(token) && requestId === CLIENT_SESSION.infoRequest;
+  try {
+    const response = await fetch(`/api/method/booking_ristourne.ristourne.get_info_message?token=${encodeURIComponent(token)}`);
+    const data = await response.json();
+    if (!current()) return;
+    if (authenticationFailure(response, data)) { expireClientSession(); return; }
+    if (!response.ok || !data.message) throw new Error('Informations indisponibles');
+    document.getElementById('info-content').innerHTML = typeof data.message === 'string' ? data.message : data.message.message || '';
+    document.getElementById('links-content').innerHTML = data.message.links_html || '';
+  } catch (error) {
+    if (!current()) return;
+    document.getElementById('info-content').innerHTML = '<p class="account-muted">L’historique des ristournes est momentanément indisponible. Utilisez « Actualiser » pour réessayer.</p>';
+    document.getElementById('links-content').innerHTML = '<p class="account-muted">Les tarifs PDF sont momentanément indisponibles. Utilisez « Actualiser » pour réessayer.</p>';
+  }
 }
 
 /* ---------- CATALOGUE : RECHERCHE (product-search IA) + LISTE DE PRIX ---------- */
@@ -1115,7 +1716,7 @@ function chargerMesListes() {
   }).catch(() => { box.innerHTML = '<p class="cat-vide">Listes indisponibles.</p>'; });
 }
 
-/* ---------- DASHBOARD (TOTAL VENTES / RISTOURNE) ---------- */
+/* ---------- PROJECTION DE RISTOURNE SUR LES ACHATS LIVRÉS ---------- */
 const N = new Date().getFullYear();
 const N1 = N + 1;
 /* Comptes liés (plusieurs entités d’un même client) : les achats affichés sont ceux de tous ses comptes. */
@@ -1168,50 +1769,11 @@ function loadDashboard(token) {
     .then(r => r.json())
     .then(data => {
       const r = data.message;
-      if (!r) { alert('Aucune donnée retournée.'); return; }
-
-      if (r.has_ristourne) {
-        document.getElementById('summary').innerHTML =
-          `<h3>Total HT ${N} : ${r.total_ht.toFixed(2)} TND | Ristourne Calculée ${N} (utilisable ${N1}) : ${r.ristourne.toFixed(2)} TND</h3>`;
-      } else {
-        document.getElementById('summary').innerHTML =
-          `<h3>Total HT : ${r.total_ht.toFixed(2)} TND</h3><p style="color:#888;">Aucune ristourne définie pour vous actuellement.</p>`;
-      }
-
-      const labels = Object.keys(r.monthly_sales);
-      const values = Object.values(r.monthly_sales);
-      labels.push("TOTAL"); values.push(r.total_ht);
-
-      const ctx = document.getElementById('ristourneChart').getContext('2d');
-      if (window.salesChartInstance) window.salesChartInstance.destroy();
-      window.salesChartInstance = new Chart(ctx, {
-        type: 'bar',
-        data: {
-          labels,
-          datasets: [{
-            label: 'Total des ventes livrées HT (TND)',
-            data: values,
-            backgroundColor: labels.map(l => l==="TOTAL" ? 'rgba(255,159,64,.7)':'rgba(75,192,192,.7)')
-          }]
-        },
-        options: {
-          responsive:true,
-          scales:{
-            y:{ beginAtZero:true },
-            x:{
-              ticks:{
-                maxRotation: IS_MOBILE ? 60 : 0,
-                minRotation: IS_MOBILE ? 45 : 0
-              }
-            }
-          },
-          plugins:{
-            legend:{
-              position: IS_MOBILE ? 'bottom' : 'top'
-            }
-          }
-        }
-      });
+      if (!sessionIsCurrent(token)) return;
+      if (!r) throw new Error('Aucune donnée retournée');
+      document.getElementById('ristourne-future-summary').innerHTML = r.has_ristourne
+        ? `<h3>Ma ristourne calculée pour ${N1}</h3><p class="rebate-amount">${esc(accountMoney(r.ristourne))}</p><p class="account-muted">Calcul sur vos achats livrés HT de ${N} : ${esc(accountMoney(r.total_ht))}. Montant prévisionnel pour ${N1}, distinct de votre ristourne disponible ci-dessus.</p>`
+        : `<h3>Ma ristourne pour ${N1}</h3><p class="account-muted">Aucune ristourne définie sur vos achats de ${N} actuellement.</p>`;
 
       // ---- TABLEAU DES PALIERS (restauré, rendu mobile friendly) ----
       if (r.has_ristourne && r.mode === 'Sur tout le montant' && r.paliers && r.paliers.length > 0) {
@@ -1250,173 +1812,13 @@ function loadDashboard(token) {
           `<p style="color:#888;">Aucune ristourne configurée pour vous. Votre CA total est : <strong>${r.total_ht.toFixed(2)} TND</strong>.</p>` + noteComptesLies(r);
       }
 
-      // Après avoir chargé le résumé, charger les groupes
-      fetchGroupQuantities(token);
     })
-    .catch(err => alert('Erreur lors de la récupération des données : ' + err.message));
-}
-
-/* ---------- INTERACTIVE GROUP VIEW ---------- */
-
-// état global pour l'onglet "Quantité par Groupe"
-let groupData = null;
-let mainFamilies = [];
-let selectedFamily = null;
-
-// adapter si ton groupe racine a un autre nom
-const ROOT_ITEM_GROUP = "Tous les Groupes d'Articles";
-
-function fetchGroupQuantities(token) {
-  fetch(`/api/method/booking_ristourne.ristourne.get_grouped_article_quantities_by_month_with_token?token=${encodeURIComponent(token)}`)
-    .then(r => r.json())
-    .then(data => {
-      const r = data.message;
-      if (!r) { alert('Aucune donnée retournée pour les groupes.'); return; }
-
-      groupData = r;
-
-      // familles principales = enfants directs du groupe racine
-      mainFamilies = groupData.groups.filter(
-        g => g.parent_item_group === ROOT_ITEM_GROUP
-      );
-
-      if (!mainFamilies.length) {
-        console.warn("Aucune famille principale trouvée pour", ROOT_ITEM_GROUP);
-        return;
-      }
-
-      // par défaut : première famille
-      if (!selectedFamily) {
-        selectedFamily = mainFamilies[0].item_group;
-      }
-
-      renderGroupFamilyButtons();
-      renderGroupFamily();
-    })
-    .catch(err => alert('Erreur lors de la récupération des données groupes : ' + err.message));
-}
-
-// Affiche les boutons pour changer de famille
-function renderGroupFamilyButtons() {
-  const navContainer = document.getElementById('group-navigation');
-  navContainer.innerHTML = "";
-
-  const info = document.createElement('p');
-  info.className = "group-nav-text";
-  info.textContent = "Choisissez une famille pour voir le détail par sous-groupe :";
-  navContainer.appendChild(info);
-
-  const btnWrap = document.createElement('div');
-  btnWrap.className = "group-nav";
-
-  mainFamilies.forEach(f => {
-    const btn = document.createElement('button');
-    btn.textContent = f.item_group;
-    btn.className = "group-btn" + (f.item_group === selectedFamily ? " active" : "");
-    btn.addEventListener('click', () => {
-      selectedFamily = f.item_group;
-      renderGroupFamily();
-      renderGroupFamilyButtons();
+    .catch(() => {
+      if (!sessionIsCurrent(token)) return;
+      document.getElementById('ristourne-future-summary').innerHTML = '<h3>Ma ristourne pour l’année prochaine</h3><p class="account-muted">Calcul momentanément indisponible.</p>';
     });
-    btnWrap.appendChild(btn);
-  });
-
-  navContainer.appendChild(btnWrap);
 }
 
-// Affiche le graphique + tableau pour la famille sélectionnée
-function renderGroupFamily() {
-  if (!groupData || !selectedFamily) return;
-
-  const months = groupData.months;            // ex: ["2025-01", ..., "Moyenne"]
-  const chartMonths = months.slice(0, -1);    // on retire "Moyenne" pour le graphe
-  const groups = groupData.groups;
-
-  const family = groups.find(g => g.item_group === selectedFamily);
-  if (!family) {
-    console.warn("Famille sélectionnée introuvable:", selectedFamily);
-    return;
-  }
-
-  // sous-groupes = enfants directs de la famille sélectionnée
-  let children = groups.filter(
-    g => g.parent_item_group === selectedFamily
-  );
-
-  // si aucun enfant, on affiche simplement la famille elle-même
-  const groupsToShow = children.length ? children : [family];
-
-  // mettre à jour le titre
-  document.getElementById('group-title').textContent =
-    "Quantité par Groupe d'Articles – " + selectedFamily;
-
-  // ====== GRAPHIQUE ======
-  const gctx = document.getElementById('groupChart').getContext('2d');
-  if (window.groupChartInstance) window.groupChartInstance.destroy();
-
-  const datasets = groupsToShow.map(g => ({
-    label: g.item_group,
-    data: g.quantities.slice(0, -1),   // sans la moyenne pour le graphe
-    backgroundColor: randomColor()
-  }));
-
-  window.groupChartInstance = new Chart(gctx, {
-    type: 'bar',
-    data: {
-      labels: chartMonths,
-      datasets
-    },
-    options: {
-      responsive:true,
-      scales:{
-        x:{
-          stacked:true,
-          ticks:{
-            maxRotation: IS_MOBILE ? 60 : 0,
-            minRotation: IS_MOBILE ? 45 : 0
-          }
-        },
-        y:{ stacked:true, beginAtZero:true }
-      },
-      plugins:{
-        legend:{
-          position: IS_MOBILE ? 'bottom' : 'top'
-        }
-      }
-    }
-  });
-
-  // ====== TABLEAU ======
-  let html = `<h3>Détails Quantité – ${selectedFamily}</h3>`;
-  html += `<div class="table-wrapper"><table><tr><th>Groupe</th>${months.map(m=>`<th>${m}</th>`).join('')}</tr>`;
-
-  // si on a des sous-groupes, ajouter une ligne total pour la famille
-  if (children.length) {
-    html += `<tr style="font-weight:bold;background:#fafafa;">
-      <td>Total ${family.item_group}</td>
-      ${family.quantities.map(q=>`<td>${q}</td>`).join('')}
-    </tr>`;
-  }
-
-  groupsToShow.forEach(g => {
-    html += `<tr>
-      <td>${g.item_group}</td>
-      ${g.quantities.map(q=>`<td>${q}</td>`).join('')}
-    </tr>`;
-  });
-
-  html += '</table></div>';
-  document.getElementById('group_table').innerHTML = html;
-}
-
-/* ---------- UTILS ---------- */
-
-function randomColor(){
-  const r=Math.floor(Math.random()*200),
-        g=Math.floor(Math.random()*200),
-        b=Math.floor(Math.random()*200);
-  return `rgba(${r},${g},${b},0.7)`;
-}
 
 </script>
 

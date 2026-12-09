@@ -1,5 +1,5 @@
 import frappe
-from frappe.utils import getdate, add_months, today, now, formatdate, nowdate, flt
+from frappe.utils import getdate, add_months, today, now, nowdate, flt
 import random
 import re
 import hmac
@@ -186,9 +186,7 @@ def calculate_cumulative_ristourne(total_ht, paliers, mode=None):
 
 @frappe.whitelist(allow_guest=True)
 def generate_ristourne_report_with_token(token):
-    customer = frappe.cache().get_value(f"session_token_{token}")
-    if not customer:
-        frappe.throw("Session expirée. Veuillez vous reconnecter.")
+    customer = _client_de_la_fiche(token)
     from booking_ristourne import journal
 
     journal.tracer(customer, journal.RAPPORT)
@@ -251,9 +249,7 @@ def generate_ristourne_report(customer, on_date=None):
 
 @frappe.whitelist(allow_guest=True)
 def get_grouped_article_quantities_by_month_with_token(token):
-    customer = frappe.cache().get_value(f"session_token_{token}")
-    if not customer:
-        frappe.throw("Session expirée. Veuillez vous reconnecter.")
+    customer = _client_de_la_fiche(token)
     from booking_ristourne import journal
 
     journal.tracer(customer, journal.FAMILLES)
@@ -689,11 +685,14 @@ def verify_login_code(phone_number, code):
 
 @frappe.whitelist(allow_guest=True)
 def check_token_validity(token):
-    customer = frappe.cache().get_value(f"session_token_{token}")
-    if customer:
-        return {"status": "valid", "customer_name": customer}
-    else:
+    # Même contrôle que les données de la fiche : une autorisation révoquée
+    # invalide aussi la page déjà ouverte, sans attendre l'expiration du jeton.
+    try:
+        customer = _client_de_la_fiche(token)
+    except (frappe.AuthenticationError, frappe.PermissionError):
         return {"status": "expired"}
+    return {"status": "valid", "customer_name": customer}
+
 
 
 DEFAULT_POS_PROFILE = "POS - Vente standard"
@@ -839,7 +838,6 @@ def log_customer_login(token=None):
 def get_info_message(token=None):
     customer_name = _client_de_la_fiche(token)
     customer = frappe.get_doc("Customer", customer_name)
-    mois_annee = formatdate(today(), "MMMM yyyy")
     customer_price_list = customer.default_price_list
     if not customer_price_list and customer.customer_group:
         customer_price_list = frappe.db.get_value("Customer Group", customer.customer_group, "default_price_list")
@@ -1273,8 +1271,7 @@ def get_info_message(token=None):
         <td colspan="4"
             style="padding: 10px; background-color: #f2f2f2; text-align: center;
                 font-weight: bold; border: 1px solid #ddd;">
-            Voici les derniers liens vers vos listes des prix {customer.customer_group}
-            générées ({mois_annee})
+            Listes de prix — {frappe.utils.escape_html(customer.customer_group or "")}
         </td>
     </tr>
     <tr>
@@ -1328,164 +1325,59 @@ def get_info_message(token=None):
 # ou dans un contexte de template :
 # context.links_html = links_html
 
+    # Le résumé des montants et l'annonce de suspension viennent désormais de
+    # fiche_paiements.situation. Ce bloc ne répète pas un ancien « disponible ».
     ristourne = find_applicable_ristourne(customer_name)
-    if not ristourne:
-        return {
-            "message": f"""
-                <h3>Bonjour {customer.customer_name} 👋</h3>
-                <p>
-                    Merci pour votre confiance et votre fidélité !  
-                    Nous sommes ravis de vous compter parmi nos clients privilégiés.
-                </p>
-                <p>
-                    Vous pouvez consulter vos <strong>listes de prix personnalisées</strong> 
-                    et suivre l'évolution de vos ventes directement depuis ce tableau de bord.
-                </p>
-            """,
-            "links_html": links_html or "<li>Aucune liste trouvée pour le moment.</li>"
-        }
-
-    paliers = frappe.get_all(
-        "Palier ristourne",
-        filters={"parent": ristourne["name"]},
-        fields=["montant_ht_minimum", "montant_ht_maximum", "pourcentage_de_réduction"]
-    )
-    sorted_paliers = sorted(paliers, key=lambda x: float(x["montant_ht_minimum"] or 0))
-
-    current_year = int(today()[:4])
-    annee_N = current_year
-    annee_N_plus_1 = current_year + 1
-    annee_N_1 = current_year-1
-    ristourne_annuelle = 3000  # Placeholder
-    status=get_customer_ristourne_status(customer_name)
-    today_str = frappe.utils.formatdate(frappe.utils.nowdate(), "dd/MM/yyyy")
-
-    # --- block 1: open collapsible (if active) ---
-    ristourne_block_open = ""
-    ristourne_block_used_rows = ""
-    if status.get("has_active"):
-        annual_amount = status.get("annual_amount", 0) or 0
-        available_to_date = status.get("available_to_date", 0) or 0
-        used_total = status.get("used_total", 0) or 0
-        used_rows = status.get("used_rows") or []
-
-        ristourne_block_open = f"""
-        <details open style="margin: 16px 0;">
-        <summary style="cursor:pointer; font-weight:700; font-size:16px;">
-            🎁 Votre ristourne active ({annee_N})
-        </summary>
-
-        <div style="margin-top:10px; background:#f7fbff; border:1px solid #cfe4ff; border-radius:8px; padding:12px;">
-            <p style="margin:0 0 8px 0;">
-            Votre ristourne active de l’année <strong>{annee_N}</strong> (cumulée sur l’année <strong>{annee_N_1}</strong>) est de :
-            <strong>{annual_amount:.3f} TND</strong>.
-            </p>
-
-            <ul style="margin:0; padding-left:18px;">
-            <li>Ristourne disponible jusqu’à aujourd’hui (<strong>{today_str}</strong>) :
-                <strong>{available_to_date:.3f} TND</strong></li>
-            <li>Ristourne utilisée jusqu’à <strong>{today_str}</strong> :
-                <strong>{used_total:.3f} TND</strong></li>
-            </ul>
-        </div>
-        </details>
-        """
-
-        # --- block 2: closed collapsible with used_rows table ---
-        if used_rows:
-            rows_html = ""
-            for r in used_rows:
-                so = r.get("sales_order") or "-"
-                dt = r.get("posting_date") or ""
-                amt = float(r.get("applied_amount") or 0)
-                rows_html += f"""
-                <tr>
-                    <td style="border:1px solid #ddd; padding:8px;">{dt}</td>
-                    <td style="border:1px solid #ddd; padding:8px;">{so}</td>
-                    <td style="border:1px solid #ddd; padding:8px; text-align:right;">{amt:.3f}</td>
-                </tr>
-                """
-
-            ristourne_block_used_rows = f"""
-            <details style="margin: 10px 0 0 0;">
-            <summary style="cursor:pointer; font-weight:700;">
-                📄 Détail des ristournes utilisées (ouvrir)
-            </summary>
-
-            <div style="margin-top:10px;">
-                <table style="border-collapse:collapse; width:100%; font-size:14px;">
-                <thead>
-                    <tr>
-                    <th style="border:1px solid #ddd; padding:8px; text-align:left;">Date</th>
-                    <th style="border:1px solid #ddd; padding:8px; text-align:left;">Commande</th>
-                    <th style="border:1px solid #ddd; padding:8px; text-align:right;">Montant (TND)</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {rows_html}
-                </tbody>
-                </table>
-            </div>
-            </details>
-            """
-        else:
-            ristourne_block_used_rows = f"""
-            <details style="margin: 10px 0 0 0;">
-            <summary style="cursor:pointer; font-weight:700;">
-                📄 Détail des ristournes utilisées (ouvrir)
-            </summary>
-            <div style="margin-top:10px; color:#666;">
-                Aucune ristourne utilisée jusqu’à <strong>{today_str}</strong>.
-            </div>
-            </details>
-            """
-
-    message = f"""
-    <h3>Bonjour {customer.customer_name} 👋</h3>
-    <p>
-        Un immense merci pour votre fidélité ! Vous faites partie de nos clients privilégiés en tant que 
-        <strong>{customer.customer_group}</strong>, et nous sommes heureux de vous accompagner chaque jour dans vos projets et votre croissance.
-    </p>
-    {ristourne_block_open}
-    {ristourne_block_used_rows}
-
-    <p>
-        Pour continuer à bénéficier de vos avantages tarifaires exclusifs, il vous suffit de maintenir un chiffre d’affaires annuel HT minimum de 
-        <strong>{sorted_paliers[0]["montant_ht_maximum"]} TND</strong>. Ensemble, atteignons de nouveaux sommets !
-    </p>
-    <p>
-        <strong>AquaWorld & Servicing</strong> a mis en place un système de ristourne par paliers afin de renforcer et développer notre relation commerciale. 
-        Les détails de ce fonctionnement sont disponibles dans l’onglet <strong>💰 Total Ventes</strong> de votre tableau de bord.
-    </p>
-    <hr style="border: 1px solid #007bff; margin: 20px 0;">
-    <h4>Règle de cumul de la ristourne :</h4>
-
-    <p>
-        Des réductions supplémentaires, liées notamment à la quantité commandée et au mode de paiement, s’appliquent en complément de votre liste des prix personnalisée.  
-        Pour en savoir plus et optimiser pleinement vos avantages, n’hésitez pas à contacter notre service commercial.
-    </p>
-
-    <p>
-        Tous vos achats, même ceux bénéficiant de remises sur volume, sont pris en compte dans le calcul de votre ristourne annuelle HT.
-    </p>
-
-    <hr style="border: 1px solid #007bff; margin: 20px 0;">
-    <div style="background-color: #f0f0f0; border: 1px solid #ccc; border-radius: 8px; padding: 15px; margin: 20px 0;">
-        <p><strong>Comment votre ristourne annuelle est accordée :</strong><br>
-        La ristourne cumulée sur l’année <strong>{annee_N}</strong> (par exemple, <strong>{ristourne_annuelle:.2f} TND</strong>) est redistribuée sous forme de réductions mensuelles durant l’année <strong>{annee_N_plus_1}</strong>.</p>
-
-        <p style="text-align: center; font-size: 18px; font-weight: bold;">
-            Réduction mensuelle : <strong>{ristourne_annuelle / 12:.2f} TND / mois</strong>
-        </p>
-
-        <p>Cette réduction est automatiquement appliquée à vos achats mensuels en <strong>{annee_N_plus_1}</strong>, répartie équitablement mois par mois, pour vous permettre de profiter pleinement de vos avantages fidélité.</p>
-    </div>
-    """
-
+    annee = getdate(today()).year
+    status = get_customer_ristourne_status(customer_name)
+    history = _historique_ristourne_html(status)
+    if ristourne:
+        regle = (
+            f"<p>Vos achats livrés hors taxes en <strong>{annee}</strong>, y compris ceux bénéficiant "
+            "de remises sur quantité, servent au calcul de votre ristourne selon votre barème.</p>"
+            f"<p>Les gains calculés pour <strong>{annee + 1}</strong> sont distincts de votre cagnotte "
+            "actuelle. Les paliers et la progression sont présentés ci-dessus.</p>"
+            "<p>La cagnotte active devient disponible progressivement selon le calendrier de votre programme. "
+            "Son état d’utilisation est indiqué dans le résumé de votre ristourne.</p>"
+        )
+    else:
+        regle = (
+            "<p>Aucun barème de ristourne n’est actuellement défini pour vos nouveaux achats. "
+            "Une cagnotte déjà acquise reste consultable dans le résumé de votre ristourne.</p>"
+        )
     return {
-        "message": message,
-        "links_html": links_html or "<li>Aucune liste trouvée pour le moment.</li>"
+        "message": history + regle,
+        "links_html": links_html or "<p>Aucune liste trouvée pour le moment.</p>",
     }
+
+
+def _historique_ristourne_html(status):
+    """Historique lisible, sans modifier la disponibilité ni répéter son résumé."""
+    if not status.get("has_active"):
+        return ""
+    lignes = []
+    total_affiche = 0.0
+    for r in status.get("used_rows") or []:
+        commande = frappe.utils.escape_html(str(r.get("sales_order") or "—"))
+        jour = frappe.utils.escape_html(str(r.get("posting_date") or ""))
+        montant = flt(r.get("applied_amount"), 3)
+        total_affiche += montant
+        lignes.append(
+            f"<tr><td>{jour}</td><td>{commande}</td><td style=\"text-align:right\">{montant:.3f}</td></tr>"
+        )
+    contenu = (
+        '<div class="table-wrapper" style="overflow-x:auto"><table>'
+        '<thead><tr><th>Date</th><th>Commande</th><th>Montant (TND)</th></tr></thead><tbody>'
+        + "".join(lignes) + '</tbody></table></div>'
+    ) if lignes else '<p>Aucune ristourne utilisée sur cette période.</p>'
+    if lignes and status.get("used_total") is not None and flt(total_affiche, 3) != flt(status["used_total"], 3):
+        contenu += "<p><small>Montants affichés arrondis au millime ; le total est calculé avant arrondi.</small></p>"
+    return (
+        '<details class="fc-historique-ristourne" style="margin:16px 0">'
+        '<summary style="cursor:pointer;font-weight:700">Détail des ristournes utilisées</summary>'
+        + contenu + '</details>'
+    )
+
 
 # ============================================================
 # === GENERATION DES RISTOURNES N BASEES SUR L'ANNEE N-1   ===
@@ -1878,114 +1770,67 @@ def _months_inclusive(d1: datetime.date, d2: datetime.date) -> int:
 
 @frappe.whitelist()
 def get_customer_ristourne_status(customer: str) -> dict:
-    """
-    Retourne la ristourne active, utilisée, et disponible à ce jour.
-    Disponible = (annual_amount/12 * nb_mois_de_janvier_à_aujourd'hui) - somme(applied_amount)
-    """
+    """Cagnotte acquise, utilisée et disponible selon le même calcul que la commande.
 
+    La suspension de son utilisation ne diminue jamais ce disponible. Le portail
+    lui associe séparément une annonce via fiche_paiements.situation.
+    """
     if not customer:
         return {"ok": False, "message": "customer is required"}
 
-    today = getdate(nowdate())
-    year = today.year
-    jan1 = datetime.date(year, 1, 1)
-    dec31 = datetime.date(year, 12, 31)
-
-    # -------------------------
-    # 1) Ristourne Active (valide aujourd'hui)
-    # -------------------------
-    # Comptes liés (comptes_lies.py) : une cagnotte COMMUNE — celles de tous les comptes, moins ce que chacun a pris.
-    from booking_ristourne import comptes_lies
+    jour = getdate(nowdate())
+    year = jour.year
+    from booking_ristourne import comptes_lies, sales_order
 
     comptes = comptes_lies.membres(customer) or [customer]
     active_filters = {
-        "customer": ["in", comptes],
-        "docstatus": 1,
-        "valid_from": ["<=", today],
-        "valid_to": [">=", today],
+        "customer": ["in", comptes], "docstatus": 1,
+        "valid_from": ["<=", jour], "valid_to": [">=", jour],
     }
-
-
     active_rows = frappe.get_all(
-        "Ristourne Active",
-        filters=active_filters,
-        fields=["name", "annual_amount", "valid_from", "valid_to"],
-        order_by="valid_from asc",
-        limit_page_length=0 if len(comptes) > 1 else 1,
+        "Ristourne Active", filters=active_filters,
+        fields=["name", "customer", "company", "annual_amount", "valid_from", "valid_to"],
+        order_by="valid_from desc", limit_page_length=0 if len(comptes) > 1 else 1,
     )
-
     if not active_rows:
         return {
-            "ok": True,
-            "customer": customer,
-            "year": year,
-            "has_active": False,
+            "ok": True, "customer": customer, "year": year, "has_active": False,
             "message": "No active ristourne found for today.",
-            "annual_amount": 0.0,
-            "months_elapsed": 0,
-            "accrued_to_date": 0.0,
-            "used_total": 0.0,
-            "available_to_date": 0.0,
-            "used_rows": [],
+            "annual_amount": 0.0, "months_elapsed": 0, "accrued_to_date": 0.0,
+            "used_total": 0.0, "available_to_date": 0.0, "used_rows": [],
         }
 
-    active = active_rows[0]
+    active = next((r for r in active_rows if r.get("customer") == comptes[0]), active_rows[0])
     annual_amount = sum(flt(a.get("annual_amount") or 0) for a in active_rows)
+    # _find_active_n1 rassemble les cagnottes liées depuis le premier valid_from.
+    vf = min(getdate(a["valid_from"]) for a in active_rows if a.get("valid_from"))
+    vt = getdate(active.get("valid_to"))
+    period_start, period_end = vf, jour
+    months_elapsed = sales_order._months_elapsed(jour)
+    accrued_to_date = sales_order._availability_to_date(annual_amount, jour)
 
-    # Période prise en compte (jan1..today) MAIS bornée par valid_from/valid_to
-    vf = getdate(active.get("valid_from")) if active.get("valid_from") else jan1
-    vt = getdate(active.get("valid_to")) if active.get("valid_to") else dec31
-
-    period_start = max(jan1, vf)
-    period_end = min(today, vt)
-
-    months_elapsed = _months_inclusive(period_start, period_end)
-    accrued_to_date = (annual_amount / 12.0) * months_elapsed
-
-    # -------------------------
-    # 2) Ristourne Used (somme sur la période)
-    # -------------------------
     used_filters = {
-        "customer": ["in", comptes],
-        "docstatus": 1,
-        "posting_date": ["between", [period_start, period_end]],
+        "customer": ["in", comptes], "docstatus": 1,
+        # Bornes explicites identiques à sales_order._sum_used_for_window.
+        "posting_date": ["between", [f"{period_start} 00:00:00", f"{period_end} 23:59:59"]],
     }
-
-
+    if active.get("company"):
+        used_filters["company"] = active["company"]
     used_rows = frappe.get_all(
-        "Ristourne used",
-        filters=used_filters,
+        "Ristourne used", filters=used_filters,
         fields=["name", "sales_order", "posting_date", "applied_amount"],
-        order_by="posting_date asc",
-        limit_page_length=1000,
+        order_by="posting_date asc", limit_page_length=0,
     )
-
-    used_total = 0.0
-    for r in used_rows:
-        
-        used_total += flt(r.get("applied_amount") or 0)
-        r["applied_amount"] = flt(["applied_amount"], 3)
-
-    available_to_date = accrued_to_date - used_total
-    annual_amount     = flt(annual_amount, 3)
-    accrued_to_date   = flt(accrued_to_date, 3)
-    used_total        = flt(used_total, 3)
-    available_to_date = flt(available_to_date, 3)
-
+    used_total = sum(flt(r.get("applied_amount")) for r in used_rows)
+    # Une liste littérale au lieu de r.get(...) rendait toutes les lignes égales à 0.
+    used_rows = [dict(r, applied_amount=flt(r.get("applied_amount"), 3)) for r in used_rows]
     return {
-        "ok": True,
-        "customer": customer,
-        "year": year,
-        "has_active": True,
-        "active_doc": active.get("name"),
-        "annual_amount": annual_amount,
-        "valid_from": str(vf),
-        "valid_to": str(vt),
-        "period_start": str(period_start),
-        "period_end": str(period_end),
-        "months_elapsed": months_elapsed,
-        "accrued_to_date": accrued_to_date,
-        "used_total": used_total,
-        "available_to_date": available_to_date,
+        "ok": True, "customer": customer, "year": year, "has_active": True,
+        "active_doc": active.get("name"), "annual_amount": flt(annual_amount, 3),
+        "valid_from": str(vf), "valid_to": str(vt),
+        "period_start": str(period_start), "period_end": str(period_end),
+        "months_elapsed": months_elapsed, "accrued_to_date": flt(accrued_to_date, 3),
+        "used_total": flt(used_total, 3),
+        "available_to_date": flt(max(0.0, accrued_to_date - used_total), 3),
         "used_rows": used_rows,
     }
