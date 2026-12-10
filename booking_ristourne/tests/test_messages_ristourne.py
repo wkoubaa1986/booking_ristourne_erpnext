@@ -295,7 +295,7 @@ class TestSaSituationAUnClient(unittest.TestCase):
 
 class TestLaPage(unittest.TestCase):
     def test_le_bloc_des_messages(self):
-        with open(os.path.join(ICI, "booking_ristourne", "page", "ristournes", "ristournes.js"), encoding="utf-8") as f:
+        with open(os.path.join(ICI, "public", "js", "vue_ristournes.js"), encoding="utf-8") as f:
             js = f.read()
         for attendu in ("Messages aux clients (SMS / e-mail)", "1er janvier : annonce de la cagnotte", "Sa situation à ce jour",
                         "Palier presque atteint", ".regler_messages", ".apercu_message", ".situation_client", ".envoyer_situation",

@@ -172,7 +172,7 @@ class TestLaPage(unittest.TestCase):
         self.assertIn("chef = lies.get(u.customer, u.customer)", cagnottes)
 
     def test_l_ecran(self):
-        with open(os.path.join(ICI, "booking_ristourne", "page", "ristournes", "ristournes.js"), encoding="utf-8") as f:
+        with open(os.path.join(ICI, "public", "js", "vue_ristournes.js"), encoding="utf-8") as f:
             js = f.read()
         for attendu in ("<h3>Comptes liés</h3>", "rs-lier", "rs-delier", 'RS_API + ".lier"', 'RS_API + ".delier"', "rs_lies(g.comptes)", "rs_lies(c.comptes)"):
             self.assertIn(attendu, js)

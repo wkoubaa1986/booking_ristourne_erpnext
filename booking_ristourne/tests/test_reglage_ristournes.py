@@ -222,8 +222,12 @@ class TestGardes(unittest.TestCase):
             page = json.load(f)
         self.assertEqual({r["role"] for r in page["roles"]}, set(G.LECTURE))
         with open(os.path.join(dossier, "ristournes.js"), encoding="utf-8") as f:
+            entree = f.read()
+        self.assertIn('frappe.pages["ristournes"].on_page_load', entree)
+        self.assertIn("/assets/booking_ristourne/js/vue_ristournes.js", entree)
+        with open(os.path.join(dossier, "..", "..", "..", "public", "js", "vue_ristournes.js"), encoding="utf-8") as f:
             js = f.read()
-        for attendu in ('frappe.pages["ristournes"].on_page_load', "function rs_calcul(total, paliers, mode)", "if (mode === RS_TOUT)", "rs-total", ".rs-reconduire", "e.peut_regler"):
+        for attendu in ( "function rs_calcul(total, paliers, mode)", "if (mode === RS_TOUT)", "rs-total", ".rs-reconduire", "e.peut_regler"):
             self.assertIn(attendu, js)
         # « ajoute-moi le % par rapport à leur chiffre d'affaires global » (06/12/2026) : ristourne ÷ achats du client ;
         # le total compare la ristourne aux achats de ceux qui l'ont gagnée, pas à ceux de tous les clients à barème.
