@@ -163,8 +163,24 @@ def _marquer_service_hs(raison: str):
     frappe.cache().set_value(CLE_SERVICE_HS, raison[:200], expires_in_sec=DELAI_SERVICE_HS)
 
 
-def _appeler_product_search(query: str, limit: int, item_group: str | None) -> list[str] | None:
-    """Codes article classés par le microservice, ou None s'il est indisponible."""
+def _codes(resultats) -> list[str]:
+    """Codes article d'une réponse product-search, dans l'ordre, sans doublon. Fonction pure."""
+    codes = []
+    for r in resultats or []:
+        code = (r or {}).get("item_code")
+        if code and code not in codes:
+            codes.append(code)
+    return codes
+
+
+def chercher_product_search(query: str, limit: int, item_group: str | None = None, timeout: float | None = None,
+                            lenteur_est_panne: bool = True) -> list[dict] | None:
+    """Résultats classés du microservice (item_code, score, matched_fields…), ou None s'il est indisponible.
+
+    Le MÊME moteur sert la fiche client B2B et la recherche du site (customization_app.recherche_site, 13/12/2026).
+    `lenteur_est_panne=False` (le site, qui attend moins d'une seconde) : un délai dépassé rend None sans marquer le
+    service hors service — sinon une seule réponse lente de la recherche du site basculerait la fiche B2B sur la
+    recherche simple pendant une minute."""
     url = _url_service()
     if not url or _service_marque_hs():
         return None
@@ -175,10 +191,17 @@ def _appeler_product_search(query: str, limit: int, item_group: str | None) -> l
         reponse = requests.post(
             f"{url}/search",
             json=corps,
-            timeout=flt(frappe.conf.get("product_search_timeout")) or 6,
+            timeout=timeout or flt(frappe.conf.get("product_search_timeout")) or 6,
         )
         reponse.raise_for_status()
-        resultats = reponse.json().get("results") or []
+        return [r for r in (reponse.json().get("results") or []) if isinstance(r, dict)]
+    except requests.Timeout as exc:
+        # Réponse lente (ReadTimeout) : pas une panne pour le site. Hôte injoignable (ConnectTimeout) : une panne.
+        if not lenteur_est_panne and not isinstance(exc, requests.ConnectTimeout):
+            return None
+        _marquer_service_hs(str(exc))
+        frappe.log_error(title="Fiche client : product-search injoignable", message=f"{url}/search\n{exc}")
+        return None
     except Exception as exc:  # réseau, HTTP 5xx, JSON invalide : on dégrade
         _marquer_service_hs(str(exc))
         frappe.log_error(
@@ -186,12 +209,12 @@ def _appeler_product_search(query: str, limit: int, item_group: str | None) -> l
             message=f"{url}/search\n{exc}",
         )
         return None
-    codes = []
-    for r in resultats:
-        code = (r or {}).get("item_code")
-        if code and code not in codes:
-            codes.append(code)
-    return codes
+
+
+def _appeler_product_search(query: str, limit: int, item_group: str | None) -> list[str] | None:
+    """Codes article classés par le microservice, ou None s'il est indisponible."""
+    resultats = chercher_product_search(query, limit, item_group)
+    return None if resultats is None else _codes(resultats)
 
 
 PHOTO_TAILLE_MAX = 8 * 1024 * 1024
@@ -205,9 +228,16 @@ PHOTO_TYPES = ("image/jpeg", "image/png", "image/webp", "image/heic", "image/hei
 
 def _appeler_product_search_photo(image: bytes, nom: str, content_type: str, query: str | None,
                                   limit: int, item_group: str | None) -> tuple[list[str], str | None]:
-    """Recherche par photo (+ texte facultatif) via /search/upload.
+    """Codes classés + description de la photo (voir chercher_product_search_photo)."""
+    resultats, description = chercher_product_search_photo(image, nom, content_type, query, limit, item_group)
+    return _codes(resultats), description
 
-    -> (codes classés, description automatique de la photo). Lève ValidationError si le
+
+def chercher_product_search_photo(image: bytes, nom: str, content_type: str, query: str | None,
+                                  limit: int, item_group: str | None) -> tuple[list[dict], str | None]:
+    """Recherche par photo (+ texte facultatif) via /search/upload — fiche client B2B ET site (13/12/2026).
+
+    -> (résultats classés, description automatique de la photo). Lève ValidationError si le
     service n'est pas configuré ou ne répond pas : une photo n'a pas de repli ERPNext.
 
     ⚠️ LA PHOTO PASSE OUTRE LE MARQUAGE « HORS SERVICE ». Ce marquage de 60 s évite à la recherche
@@ -247,12 +277,7 @@ def _appeler_product_search_photo(image: bytes, nom: str, content_type: str, que
         corps = reponse.json()
     except Exception as exc:  # 5xx, JSON invalide
         _photo_service_en_panne(url, exc)
-    codes = []
-    for r in corps.get("results") or []:
-        code = (r or {}).get("item_code")
-        if code and code not in codes:
-            codes.append(code)
-    return codes, corps.get("auto_description") or None
+    return [r for r in (corps.get("results") or []) if isinstance(r, dict)], corps.get("auto_description") or None
 
 
 def _photo_service_en_panne(url: str, exc: Exception):
