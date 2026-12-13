@@ -356,4 +356,11 @@ doc_events = {
     },
     # Comptes liés pour la ristourne : une liaison à un seul niveau (comptes_lies.py).
     "Customer": {"validate": "booking_ristourne.comptes_lies.valider_client"},
+    # product-search prévenu tout de suite (travail n° 24) ; inerte tant que product_search_webhook_url et
+    # product_search_webhook_secret ne sont pas dans site_config (product_search_index.py).
+    "Item": {
+        "on_update": "booking_ristourne.product_search_index.apres_enregistrement",
+        "after_rename": "booking_ristourne.product_search_index.apres_renommage",
+        "on_trash": "booking_ristourne.product_search_index.a_la_suppression",
+    },
 }

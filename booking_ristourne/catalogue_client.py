@@ -174,19 +174,23 @@ def _codes(resultats) -> list[str]:
 
 
 def chercher_product_search(query: str, limit: int, item_group: str | None = None, timeout: float | None = None,
-                            lenteur_est_panne: bool = True) -> list[dict] | None:
+                            lenteur_est_panne: bool = True, website_only: bool = False) -> list[dict] | None:
     """Résultats classés du microservice (item_code, score, matched_fields…), ou None s'il est indisponible.
 
     Le MÊME moteur sert la fiche client B2B et la recherche du site (customization_app.recherche_site, 13/12/2026).
     `lenteur_est_panne=False` (le site, qui attend moins d'une seconde) : un délai dépassé rend None sans marquer le
     service hors service — sinon une seule réponse lente de la recherche du site basculerait la fiche B2B sur la
-    recherche simple pendant une minute."""
+    recherche simple pendant une minute.
+    `website_only=True` (le site) : le service ne classe que les articles publiés (travail n° 22) ; un service qui
+    ne connaît pas encore ce champ l'ignore, et ERPNext refiltre de toute façon (recherche_site.articles_du_site)."""
     url = _url_service()
     if not url or _service_marque_hs():
         return None
     corps = {"query": query, "limit": limit}
     if item_group:
         corps["item_group"] = item_group
+    if website_only:
+        corps["website_only"] = True
     try:
         reponse = requests.post(
             f"{url}/search",
@@ -235,10 +239,19 @@ def _appeler_product_search_photo(image: bytes, nom: str, content_type: str, que
 
 def chercher_product_search_photo(image: bytes, nom: str, content_type: str, query: str | None,
                                   limit: int, item_group: str | None) -> tuple[list[dict], str | None]:
-    """Recherche par photo (+ texte facultatif) via /search/upload — fiche client B2B ET site (13/12/2026).
+    """(résultats classés, description de la photo) — voir chercher_product_search_photo_detail."""
+    d = chercher_product_search_photo_detail(image, nom, content_type, query, limit, item_group)
+    return d["resultats"], d["description"]
 
-    -> (résultats classés, description automatique de la photo). Lève ValidationError si le
-    service n'est pas configuré ou ne répond pas : une photo n'a pas de repli ERPNext.
+
+def chercher_product_search_photo_detail(image: bytes, nom: str, content_type: str, query: str | None,
+                                         limit: int, item_group: str | None, website_only: bool = False) -> dict:
+    """-> {resultats, description, type} : `type` = famille de produit reconnue sur la photo (« fontaine à eau »),
+    champ `image_type` du service depuis le travail n° 23 ; None tant que le service ne le donne pas.
+
+    Recherche par photo (+ texte facultatif) via /search/upload — fiche client B2B ET site (13/12/2026).
+
+    Lève ValidationError si le service n'est pas configuré ou ne répond pas : une photo n'a pas de repli ERPNext.
 
     ⚠️ LA PHOTO PASSE OUTRE LE MARQUAGE « HORS SERVICE ». Ce marquage de 60 s évite à la recherche
     texte d'attendre un service mort à chaque frappe, et il est posé dès que /search dépasse ses 6 s.
@@ -258,6 +271,8 @@ def chercher_product_search_photo(image: bytes, nom: str, content_type: str, que
         donnees["query"] = query
     if item_group:
         donnees["item_group"] = item_group
+    if website_only:
+        donnees["website_only"] = "true"
     try:
         reponse = requests.post(
             f"{url}/search/upload",
@@ -277,7 +292,9 @@ def chercher_product_search_photo(image: bytes, nom: str, content_type: str, que
         corps = reponse.json()
     except Exception as exc:  # 5xx, JSON invalide
         _photo_service_en_panne(url, exc)
-    return [r for r in (corps.get("results") or []) if isinstance(r, dict)], corps.get("auto_description") or None
+    return {"resultats": [r for r in (corps.get("results") or []) if isinstance(r, dict)],
+            "description": corps.get("auto_description") or None,
+            "type": (str(corps.get("image_type")).strip() or None) if corps.get("image_type") else None}
 
 
 def _photo_service_en_panne(url: str, exc: Exception):
