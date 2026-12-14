@@ -246,8 +246,10 @@ def chercher_product_search_photo(image: bytes, nom: str, content_type: str, que
 
 def chercher_product_search_photo_detail(image: bytes, nom: str, content_type: str, query: str | None,
                                          limit: int, item_group: str | None, website_only: bool = False) -> dict:
-    """-> {resultats, description, type} : `type` = famille de produit reconnue sur la photo (« fontaine à eau »),
-    champ `image_type` du service depuis le travail n° 23 ; None tant que le service ne le donne pas.
+    """-> {resultats, description, type, conseil, secours_ia} : `type` = famille de produit reconnue sur la photo
+    (« fontaine à eau »), champ `image_type` du service depuis le travail n° 23 ; None tant que le service ne le donne
+    pas. `conseil` = le `hint` du service quand rien n'est trouvé (« Recadrez la photo… »), sinon None ;
+    `secours_ia` = `fallback_used` (lecture IA de secours, n° 34).
 
     Recherche par photo (+ texte facultatif) via /search/upload — fiche client B2B ET site (13/12/2026).
 
@@ -294,7 +296,11 @@ def chercher_product_search_photo_detail(image: bytes, nom: str, content_type: s
         _photo_service_en_panne(url, exc)
     return {"resultats": [r for r in (corps.get("results") or []) if isinstance(r, dict)],
             "description": corps.get("auto_description") or None,
-            "type": (str(corps.get("image_type")).strip() or None) if corps.get("image_type") else None}
+            "type": (str(corps.get("image_type")).strip() or None) if corps.get("image_type") else None,
+            # Aucun produit trouvé : le service conseille de recadrer la photo ou de taper le nom (n° 34).
+            "conseil": (str(corps.get("hint")).strip()[:200] or None) if corps.get("hint") else None,
+            # La lecture IA de secours a servi (0 résultat par l'image seule) : pour le journal, jamais affiché.
+            "secours_ia": bool(corps.get("fallback_used"))}
 
 
 def _photo_service_en_panne(url: str, exc: Exception):
