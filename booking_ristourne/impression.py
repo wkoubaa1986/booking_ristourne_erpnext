@@ -15,7 +15,7 @@ import os
 import re
 
 import frappe
-from frappe.utils import flt
+from frappe.utils import cint, flt
 
 REGLAGES = "AquaWorld Settings"
 
@@ -397,7 +397,7 @@ def aqua_prix_liste(doc):
     archives = promo.get("paliers_par_article") if isinstance(promo, dict) else None
     quantites = {}
     for l in lignes:
-        quantites[l.articles] = quantites.get(l.articles, 0) + (flt(l.custom_quantite) or 1)
+        quantites[l.articles] = quantites.get(l.articles, 0) + max(0, cint(l.custom_quantite))
     cumuls = C._cumuls_mixtes(fiches.values(), quantites)
     for l in lignes:
         f = fiches.get(l.articles)
@@ -415,8 +415,10 @@ def aqua_prix_liste(doc):
         if archives is not None:
             anciens = archives.get(l.articles, [])
             f["remises_quantite"] = [p for p in f["remises_quantite"] if p in anciens]
-        valeurs = C._ligne_document(f, flt(l.custom_quantite) or 1, cumuls)
+        valeurs = C._ligne_document(f, cint(l.custom_quantite), cumuls)
         for champ, valeur in valeurs.items():
+            if champ == "custom_quantite":
+                continue
             if champ.startswith("custom_") or champ.startswith("prix_") or champ == "tva":
                 l[champ] = valeur
         l.rem = f["remise_pct"]

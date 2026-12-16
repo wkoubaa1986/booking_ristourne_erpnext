@@ -633,12 +633,15 @@ def _fiches_prix(items, price_list, *, prix_document=None, standard_document=Non
     for it in items:
         code = it.item_code
         taux = tva.get(code, TVA_PAR_DEFAUT)
-        candidats = [p for p in regles.get(code, []) if not p.get("fixe") or p["fixe"] < flt(clients.get(code))]
-        d = calcul.prix(code, price_list, clients.get(code), taux, candidats)
-        if controles is not None and d["plancher"] is not None:
+        prix_client = clients.get(code)
+        # Sans tarif, même une remise dès une unité ne peut pas être annoncée.
+        candidats = [p for p in regles.get(code, []) if prix_client is not None
+                     and (not p.get("fixe") or p["fixe"] < prix_client)]
+        d = calcul.prix(code, price_list, prix_client, taux, candidats)
+        if controles is not None and (prix_client is None or d["plancher"] is not None):
             controles.add(code)
         standard = calcul.prix(code, PRIX_STANDARD, standards.get(code), taux)["prix_ttc"]
-        visibles = sorted(d["paliers"], key=lambda p: (p["min_qty"], marge.prix_palier(clients.get(code), p)))
+        visibles = sorted(d["paliers"], key=lambda p: (p["min_qty"], marge.prix_palier(prix_client, p)))
         fiche = _fiche_prix(it, d["prix_ttc"], standard, taux, visibles)
         fiche["cumuls"] = sorted({p["cumul"] for p in regles.get(code, []) if p.get("cumul")})
         fiches[code] = fiche
@@ -975,10 +978,14 @@ def _prix_promo(fiche):
 def _ligne_document(d: dict, qte: int, cumuls: dict = None) -> dict:
     """Ligne « Articles doc » d'une fiche prix pour une quantité : prix unitaire du client,
     prix standard et remise, palier de quantité atteint / suivant, total TTC remisé."""
-    atteint, prochain = _palier_pour(d.get("remises_quantite"), qte, cumuls, d["prix_ttc"])
-    total = None
-    if d["prix_ttc"] is not None:
-        total = round(marge.prix_unitaire_palier(d["prix_ttc"], atteint or {}) * qte, 3)
+    # Sur les listes de l'équipe, une ligne sans quantité indique les conditions
+    # de l'offre, même si d'autres articles de la famille atteignent déjà le seuil.
+    paliers = d.get("remises_quantite") or []
+    atteint, prochain, total = None, next(iter(paliers), None), None
+    if qte and qte > 0:
+        atteint, prochain = _palier_pour(paliers, qte, cumuls, d["prix_ttc"])
+        if d["prix_ttc"] is not None:
+            total = round(marge.prix_unitaire_palier(d["prix_ttc"], atteint or {}) * qte, 3)
     return {
         "articles": d["item_code"],
         "group_articles": d["item_group"],
