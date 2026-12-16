@@ -367,3 +367,58 @@ def aqua_description(texte) -> dict:
     lignes = _lignes_de_texte(reste, LARGEUR_CELLULE)
     return frappe._dict(cellule='<div style="%s">%s</div>' % (_TEXTE, _BALISE.sub(_poser_style, reste)),
                         hauteur=max(0, int(-(-(lignes - 2) // LIGNES_PAR_LIGNE_VIDE))))
+
+
+def aqua_prix_liste(doc):
+    """Contrôler aussi les réimpressions, y compris les anciens liens et les PDF du Desk.
+
+    Le prix de départ reste celui du document. Ne pas ajouter de nouvelles promotions à
+    une liste déjà émise. Les anciennes listes sans détail par article sont recontrôlées
+    avec les règles en vigueur. Aucune modification du document.
+    """
+    from booking_ristourne import catalogue_client as C
+
+    lignes = [frappe._dict(l if isinstance(l, dict) else l.as_dict()) for l in doc.liste_articles or []]
+    if not lignes:
+        return []
+    codes = {l.articles for l in lignes if l.articles}
+    items = frappe.get_all("Item", filters={"item_code": ["in", list(codes)]}, fields=C.CHAMPS_ITEM)
+    prix = {l.articles: flt(l.prix_ttc) if l.prix_ttc not in (None, "") else None for l in lignes}
+    standard = {l.articles: flt(l.custom_prix_standard) for l in lignes if l.custom_prix_standard}
+    controles = set()
+    fiches = C._fiches_prix(items, doc.liste_des_prix, prix_document=prix, standard_document=standard,
+                            controles=controles)
+    promo = doc.get("promo_json") or {}
+    if isinstance(promo, str):
+        try:
+            promo = json.loads(promo)
+        except ValueError:
+            promo = {}
+    archives = promo.get("paliers_par_article") if isinstance(promo, dict) else None
+    quantites = {}
+    for l in lignes:
+        quantites[l.articles] = quantites.get(l.articles, 0) + (flt(l.custom_quantite) or 1)
+    cumuls = C._cumuls_mixtes(fiches.values(), quantites)
+    for l in lignes:
+        f = fiches.get(l.articles)
+        # Les textes libres ne donnent aucun montant vérifiable. Dans le périmètre du
+        # contrôle, seules les offres chiffrées par article peuvent être annoncées.
+        l.autoriser_texte_groupe = not controles
+        if not f or l.articles in controles:
+            l.réduction_spécial_article = ""
+        if not f:
+            # Aucun prix ou ancien libellé de promotion sans article vérifiable.
+            for champ in ("prix_ttc", "prix_ht", "prix_ttc_promo", "custom_prix_standard", "custom_remise_standard",
+                          "custom_remise_quantite", "custom_prochain_palier", "custom_total_ttc", "rem"):
+                l[champ] = ""
+            continue
+        if archives is not None:
+            anciens = archives.get(l.articles, [])
+            f["remises_quantite"] = [p for p in f["remises_quantite"] if p in anciens]
+        valeurs = C._ligne_document(f, flt(l.custom_quantite) or 1, cumuls)
+        for champ, valeur in valeurs.items():
+            if champ.startswith("custom_") or champ.startswith("prix_") or champ == "tva":
+                l[champ] = valeur
+        l.rem = f["remise_pct"]
+        l.paliers = [C._texte_palier(p) for p in f["remises_quantite"]]
+    return lignes

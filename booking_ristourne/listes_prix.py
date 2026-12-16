@@ -170,3 +170,34 @@ def liens(name: str) -> dict:
             "formats": [{"format": f, "libelle": LIBELLES[f],
                          "page": lien_a_envoyer(name, format_impression=f, entete=False),
                          "pdf": lien_a_envoyer(name, pdf=True, format_impression=f, entete=False)} for f in formats]}
+
+
+@frappe.whitelist()
+def tarifs_equipe(codes, liste):
+    """Source commune du formulaire et de « gener liste prix », y compris depuis le job de nuit."""
+    import json
+    from booking_ristourne import catalogue_client as C
+
+    frappe.has_permission(DOCTYPE, "create", throw=True)
+    if isinstance(codes, str):
+        codes = json.loads(codes)
+    if not isinstance(codes, list) or not all(isinstance(c, str) for c in codes):
+        frappe.throw(_("Liste d’articles invalide."))
+    if not liste or not isinstance(liste, str) or not frappe.db.get_value(
+            "Price List", {"name": liste, "selling": 1, "enabled": 1}):
+        frappe.throw(_("Choisissez une liste de prix de vente active."))
+    items = frappe.get_all("Item", filters={"item_code": ["in", codes], "disabled": 0, "is_sales_item": 1,
+                                             "has_variants": 0}, fields=C.CHAMPS_ITEM) if codes else []
+    fiches = C._fiches_prix(items, liste)
+    modeles = {it.item_code: it.variant_of for it in items}
+    descriptions = {it.item_code: frappe.utils.strip_html(it.description or "").strip() for it in items}
+    lignes = []
+    for c in codes:
+        f = fiches.get(c)
+        if f:
+            lignes.append(dict(item_code=c, variant_of=modeles[c], item_group=f["item_group"], item_name=f["item_name"],
+                               stock_uom=f["stock_uom"], description=descriptions[c], brand=f["brand"],
+                               tax_rate=f["tva"], price_ht=f["prix_ht"], price=f["prix_ttc"],
+                               base_price=f["prix_standard_ttc"], remise=f["remise_pct"],
+                               prix_ttc_promo=C._prix_promo(f)))
+    return [lignes, C.promotions(fiches.values())]

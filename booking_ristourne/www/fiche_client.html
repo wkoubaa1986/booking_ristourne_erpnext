@@ -1197,6 +1197,18 @@ function lancerRecherche(force) {
   });
 }
 
+function prixPalier(prix, p) {
+  if (p && p.fixe) return Number(p.fixe);
+  if (p && p.montant) return Math.max(0, Number(prix) - Number(p.montant));
+  return Number(prix) * (1 - Number((p && p.pct) || 0) / 100);
+}
+
+function libellePalier(p) {
+  if (p.fixe) return fmtDT(p.fixe);
+  if (p.montant) return '-' + fmtDT(p.montant);
+  return '-' + String(Number(p.pct)).replace('.', ',') + ' %';
+}
+
 function remisesQuantiteHtml(it) {
   // Une ligne par PORTÉE du seuil : « tous « Osmoseurs Domestiques » confondus » (quantités cumulées sur la
   // règle, cf. _portee côté serveur) ou « par article ». Le client doit savoir sur quoi se compte la quantité.
@@ -1207,24 +1219,23 @@ function remisesQuantiteHtml(it) {
     const cle = (p.mixte && p.portee) ? p.portee : '';
     if (!parPortee.has(cle)) parPortee.set(cle, new Map());
     const seuils = parPortee.get(cle), q = Number(p.min_qty);
-    seuils.set(q, Math.max(seuils.get(q) || 0, Number(p.pct)));
+    if (!seuils.has(q) || prixPalier(it.prix_ttc, p) < prixPalier(it.prix_ttc, seuils.get(q))) seuils.set(q, p);
   });
   return Array.from(parPortee.entries()).map(([portee, seuils]) =>
     '<div class="cat-std cat-paliers">Remise quantité' + (portee ? ', ' + esc(portee) : ' (par article)') + ' : ' +
     Array.from(seuils.entries()).sort((a, b) => a[0] - b[0])
-      .map(([q, pct]) => '<b>-' + String(pct).replace('.', ',') + ' %</b> dès ' + q).join(' · ') + '</div>').join('');
+      .map(([q, p]) => '<b>' + libellePalier(p) + '</b> dès ' + q).join(' · ') + '</div>').join('');
 }
 
 function prixHtml(it) {
   if (it.prix_ttc === null || it.prix_ttc === undefined) {
     return '<div class="cat-ttc demande">Prix sur demande</div>';
   }
-  let html = '<div class="cat-ttc">' + fmtDT(it.prix_ttc) + '</div>';
+  let html = '<div class="cat-ttc">' + fmtDT(it.prix_ttc) + ' TTC</div>';
+  if (it.prix_ht != null) html += '<div class="cat-std">' + fmtDT(it.prix_ht) + ' HT · TVA ' + esc(it.tva) + ' %</div>';
   if (it.remise_pct > 0 && it.prix_standard_ttc) {
     html += '<div class="cat-std">Prix standard ' + fmtDT(it.prix_standard_ttc) +
       ' · <b>-' + String(it.remise_pct).replace('.', ',') + ' %</b></div>';
-  } else {
-    html += '<div class="cat-std">TTC · TVA ' + esc(it.tva) + ' %</div>';
   }
   return html + remisesQuantiteHtml(it);
 }
@@ -1557,19 +1568,34 @@ function ajouterCarte(btn) {
   }
   ajouterArticle({ item_code: article.item_code, item_name: article.item_name, prix_ttc: article.prix_ttc,
     prix_standard_ttc: article.prix_standard_ttc || null, remise_pct: article.remise_pct || 0,
-    remises_quantite: article.remises_quantite || [], qte: 1 });
+    remises_quantite: article.remises_quantite || [], cumuls: article.cumuls || [], qte: 1 });
 }
 
 /* --- sélection (liste de prix en cours) --- */
 function cleSelection() { return 'fiche_client_liste_' + CAT.customer; }
 
+function selectionLocale(lignes) {
+  return lignes.map(s => ({ item_code: s.item_code, qte: s.qte }));
+}
+
 function chargerSelection() {
-  try { CAT.selection = JSON.parse(localStorage.getItem(cleSelection()) || '[]'); } catch (e) { CAT.selection = []; }
-  if (!Array.isArray(CAT.selection)) CAT.selection = [];
+  let lignes;
+  try { lignes = JSON.parse(localStorage.getItem(cleSelection()) || '[]'); } catch (e) { return; }
+  if (!Array.isArray(lignes) || !lignes.length) return;
+  const cle = cleSelection();
+  catPost('actualiser_selection', { articles: JSON.stringify(selectionLocale(lignes)) }).then(fiches => {
+    if (cle !== cleSelection()) return;
+    const ajoutes = new Set(CAT.selection.map(s => s.item_code));
+    CAT.selection = fiches.filter(s => !ajoutes.has(s.item_code)).concat(CAT.selection);
+    sauverSelection();
+    renderSelection();
+  }).catch(err => {
+    document.getElementById('cat-message').textContent = 'Sélection non actualisée. ' + err.message;
+  });
 }
 
 function sauverSelection() {
-  try { localStorage.setItem(cleSelection(), JSON.stringify(CAT.selection)); } catch (e) {}
+  try { localStorage.setItem(cleSelection(), JSON.stringify(selectionLocale(CAT.selection))); } catch (e) {}
 }
 
 function ajouterArticle(a) {
@@ -1602,20 +1628,21 @@ function cumulsSelection() {
   const cumuls = {};
   CAT.selection.forEach(s => {
     const qte = Math.max(1, parseInt(s.qte, 10) || 1);
-    new Set((s.remises_quantite || []).filter(p => p.mixte && p.regle).map(p => p.regle))
+    new Set(s.cumuls || [])
       .forEach(r => { cumuls[r] = (cumuls[r] || 0) + qte; });
   });
   return cumuls;
 }
 
 function quantitePalier(p, qte, cumuls) {
-  return (p.mixte && cumuls && cumuls[p.regle] !== undefined) ? cumuls[p.regle] : qte;
+  const cle = p.cumul || p.regle;
+  return (p.mixte && cumuls && cumuls[cle] !== undefined) ? cumuls[cle] : qte;
 }
 
-function palierPour(paliers, qte, cumuls) {
+function palierPour(paliers, qte, cumuls, prix) {
   let atteint = null, prochain = null;
   (paliers || []).forEach(p => {
-    if (Number(p.min_qty) <= quantitePalier(p, qte, cumuls)) { if (!atteint || Number(p.pct) > Number(atteint.pct)) atteint = p; }
+    if (Number(p.min_qty) <= quantitePalier(p, qte, cumuls)) { if (!atteint || prixPalier(prix, p) < prixPalier(prix, atteint)) atteint = p; }
     else if (!prochain) prochain = p;
   });
   return { atteint, prochain };
@@ -1624,8 +1651,8 @@ function palierPour(paliers, qte, cumuls) {
 function totalLigne(s, cumuls) {
   if (s.prix_ttc === null || s.prix_ttc === undefined) return null;
   const qte = Math.max(1, parseInt(s.qte, 10) || 1);
-  const { atteint } = palierPour(s.remises_quantite, qte, cumuls || cumulsSelection());
-  return Number(s.prix_ttc) * qte * (atteint ? 1 - Number(atteint.pct) / 100 : 1);
+  const { atteint } = palierPour(s.remises_quantite, qte, cumuls || cumulsSelection(), s.prix_ttc);
+  return prixPalier(s.prix_ttc, atteint) * qte;
 }
 
 function changerQte(code, valeur) {
@@ -1649,17 +1676,17 @@ function renderSelection() {
   const cumuls = cumulsSelection();
   box.innerHTML = CAT.selection.map(s => {
     const qte = Math.max(1, parseInt(s.qte, 10) || 1);
-    const { atteint, prochain } = palierPour(s.remises_quantite, qte, cumuls);
+    const { atteint, prochain } = palierPour(s.remises_quantite, qte, cumuls, s.prix_ttc);
     const t = totalLigne(s, cumuls);
     if (t === null) prixConnus = false; else { total += t; totalStd += Number(s.prix_standard_ttc || s.prix_ttc) * qte; }
     const codeJs = JSON.stringify(s.item_code).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
     let palier = '';
     // Seuil cumulé : on dit sur quoi il se compte (« 11 dans la liste, tous « Osmoseurs Domestiques » confondus »).
     const portee = (p) => (p.mixte && p.portee) ? ' — ' + quantitePalier(p, qte, cumuls) + ' dans la liste, ' + esc(p.portee) : '';
-    if (atteint) palier += '<span class="cat-sel-palier atteint">✔ -' + String(atteint.pct).replace('.', ',') + ' % dès ' + atteint.min_qty + ' appliquée' + portee(atteint) + '</span>';
+    if (atteint) palier += '<span class="cat-sel-palier atteint">✔ ' + libellePalier(atteint) + ' dès ' + atteint.min_qty + ' appliquée' + portee(atteint) + '</span>';
     if (prochain) {
       const manque = prochain.min_qty - quantitePalier(prochain, qte, cumuls);
-      palier += '<span class="cat-sel-palier">-' + String(prochain.pct).replace('.', ',') + ' % dès ' + prochain.min_qty +
+      palier += '<span class="cat-sel-palier">' + libellePalier(prochain) + ' dès ' + prochain.min_qty +
         ((prochain.mixte && prochain.portee) ? ' : ajoutez ' + manque + ', ' + esc(prochain.portee) : (atteint ? '' : ' : ajoutez ' + manque)) + '</span>';
     }
     return '<div class="cat-sel-row"><div class="cat-sel-name">' + esc(s.item_name || s.item_code) +

@@ -35,10 +35,13 @@ from urllib.parse import urlencode
 import frappe
 import requests
 from frappe import _
-from frappe.utils import cint, flt, today
+from frappe.utils import cint, flt
+from customization_app import marge_minimale as marge
+from customization_app.tarifs_affichage import (
+    TVA_PAR_DEFAUT, paliers as _remises_quantite, portee as _portee, prix as _prix, taux_tva as _taux_tva,
+)
 
 PRIX_STANDARD = "Vente standard"
-TVA_PAR_DEFAUT = 19.0
 NAMING_SERIES = "Liste prix -.DD.-.MM.-.YYYY.-."
 PRINT_FORMAT_CLIENT = "Liste prix client"
 ROOT_ITEM_GROUP = "Tous les Groupes d'Articles"
@@ -509,131 +512,6 @@ def _recherche_locale(query: str, limit: int, item_group: str | None,
 # Enrichissement ERPNext (prix, TVA, remises, image, variantes)
 # ---------------------------------------------------------------------------
 
-def _prix(item_codes: list[str], price_list: str) -> dict[str, float]:
-    """Dernier prix de vente valide aujourd'hui, par article, pour une liste de prix."""
-    if not item_codes:
-        return {}
-    rows = frappe.db.sql(
-        """
-        SELECT item_code, price_list_rate
-        FROM `tabItem Price`
-        WHERE selling = 1 AND price_list = %(pl)s AND item_code IN %(codes)s
-          AND (valid_from IS NULL OR valid_from <= %(today)s)
-          AND (valid_upto IS NULL OR valid_upto >= %(today)s)
-        ORDER BY valid_from IS NULL, valid_from, modified
-        """,
-        {"pl": price_list, "codes": tuple(item_codes), "today": today()},
-        as_dict=True,
-    )
-    return {r.item_code: flt(r.price_list_rate) for r in rows}
-
-
-def _taux_tva(item_codes: list[str]) -> dict[str, float]:
-    """Taux de TVA du premier modèle de taxe de chaque article (19 % par défaut)."""
-    if not item_codes:
-        return {}
-    rows = frappe.db.sql(
-        """
-        SELECT it.parent AS item_code, MAX(d.tax_rate) AS tax_rate
-        FROM `tabItem Tax` it
-        JOIN `tabItem Tax Template Detail` d ON d.parent = it.item_tax_template
-        WHERE it.parenttype = 'Item' AND it.parent IN %(codes)s
-        GROUP BY it.parent
-        """,
-        {"codes": tuple(item_codes)},
-        as_dict=True,
-    )
-    return {r.item_code: flt(r.tax_rate) for r in rows}
-
-
-def _portee(mixte, apply_on: str, titre: str, groupes: list, codes: list):
-    """Ce que couvre le SEUIL d'une règle, en clair ; None = seuil compté article par article. Fonction pure.
-
-    ⚠️ « CONDITIONS MIXTES » : LE SEUIL SE COMPTE SUR TOUT CE QUE LA RÈGLE COUVRE. ERPNext additionne alors les
-    quantités de TOUS les articles de la règle (toutes variantes, tous sous-groupes) : 6 osmoseurs d'un modèle et
-    5 d'un autre font 11, et « -5 % dès 10 » vaut pour les deux. C'est le cas de toutes les remises B2B
-    (« Osmoseurs Domestiques », cartouches PP) : le message doit dire sur QUOI porte le compte (04/11/2026).
-    """
-    if not cint(mixte):
-        return None
-    if apply_on == "Item Group" and groupes:
-        return "tous « %s » confondus" % " / ".join(groupes)
-    if apply_on == "Item Code" and len(codes or []) > 1:
-        return "%d articles de l'offre « %s » confondus" % (len(codes), titre or "remise")
-    return None
-
-
-def _remises_quantite(items: list[dict], price_list: str) -> dict[str, list[dict]]:
-    """Paliers de remise (Pricing Rule « Discount Percentage ») valables pour la liste de prix du client, par
-    article : [{min_qty, max_qty, pct, regle, mixte, portee}, …] triés par quantité — un palier par règle.
-
-    Une règle s'applique par code article ou par groupe (le groupe de l'article ou un de ses ancêtres). Les
-    règles réservées à un client sont exclues. `mixte` / `portee` : cf. _portee (seuil cumulé sur la règle).
-    """
-    if not items:
-        return {}
-    regles = frappe.db.sql(
-        """
-        SELECT p.name, p.title, p.apply_on, p.min_qty, p.max_qty, p.discount_percentage, p.customer_group,
-               p.mixed_conditions
-        FROM `tabPricing Rule` p
-        WHERE p.disable = 0 AND p.selling = 1 AND p.price_or_product_discount = 'Price'
-          AND p.rate_or_discount = 'Discount Percentage' AND p.discount_percentage > 0
-          AND (p.for_price_list IS NULL OR p.for_price_list = '' OR p.for_price_list = %(pl)s)
-          AND (p.valid_from IS NULL OR p.valid_from <= %(today)s)
-          AND (p.valid_upto IS NULL OR p.valid_upto >= %(today)s)
-          AND IFNULL(p.customer, '') = ''
-          AND p.apply_on IN ('Item Code', 'Item Group')
-        """,
-        {"pl": price_list, "today": today()},
-        as_dict=True,
-    )
-    if not regles:
-        return {}
-    noms = [r.name for r in regles]
-    par_code = defaultdict(set)
-    codes_regle = defaultdict(list)
-    for r in frappe.get_all("Pricing Rule Item Code", filters={"parent": ["in", noms]}, fields=["parent", "item_code"]):
-        par_code[r.item_code].add(r.parent)
-        codes_regle[r.parent].append(r.item_code)
-    par_groupe = defaultdict(set)
-    groupes_regle = defaultdict(list)
-    for r in frappe.get_all("Pricing Rule Item Group", filters={"parent": ["in", noms]}, fields=["parent", "item_group"]):
-        par_groupe[r.item_group].add(r.parent)
-        groupes_regle[r.parent].append(r.item_group)
-    regle = {r.name: r for r in regles}
-    portee = {n: _portee(r.mixed_conditions, r.apply_on, r.title, groupes_regle[n], codes_regle[n])
-              for n, r in regle.items()}
-
-    ancetres: dict[str, list[str]] = {}
-
-    def _ancetres(groupe):
-        if groupe not in ancetres:
-            bornes = frappe.db.get_value("Item Group", groupe, ["lft", "rgt"], as_dict=True)
-            ancetres[groupe] = [groupe] if not bornes else [
-                g.name for g in frappe.get_all(
-                    "Item Group", filters={"lft": ["<=", bornes.lft], "rgt": [">=", bornes.rgt]}, fields=["name"])
-            ]
-        return ancetres[groupe]
-
-    out = {}
-    for it in items:
-        noms_regles = set(par_code.get(it["item_code"], ()))
-        for g in _ancetres(it["item_group"]) if it.get("item_group") else []:
-            noms_regles |= par_groupe.get(g, set())
-        paliers = [{
-            "min_qty": flt(regle[n].min_qty) or 1,
-            "max_qty": flt(regle[n].max_qty) or None,
-            "pct": flt(regle[n].discount_percentage),
-            "regle": n,
-            "mixte": 1 if portee[n] else 0,
-            "portee": portee[n],
-        } for n in noms_regles]
-        if paliers:
-            out[it["item_code"]] = sorted(paliers, key=lambda p: (p["min_qty"], -p["pct"], p["regle"]))
-    return out
-
-
 def _texte_court(html: str | None, longueur: int = 160) -> str:
     texte = re.sub(r"<[^>]+>", " ", html or "")
     texte = re.sub(r"\s+", " ", texte).strip()
@@ -730,14 +608,48 @@ CHAMPS_ITEM = ["item_code", "item_name", "item_group", "stock_uom", "brand", "im
                "custom_web_short_description", "has_variants", "variant_of"]
 
 
-def _fiche_prix(it, prix_client, prix_standard, tva, remises) -> dict:
+def _fiches_prix(items, price_list, *, prix_document=None, standard_document=None, controles=None):
+    """Un seul calcul pour cartes, variantes, listes et impressions. Le prix du modèle
+    est hérité avant de vérifier le coût propre de chaque variante."""
+    codes = [it.item_code for it in items]
+    modeles = {it.variant_of for it in items if it.variant_of}
+
+    def tarifs(liste):
+        prix = _prix(codes + sorted(modeles), liste)
+        for it in items:
+            if it.item_code not in prix and it.variant_of in prix:
+                prix[it.item_code] = prix[it.variant_of]
+        return prix
+
+    clients = tarifs(price_list) if prix_document is None else prix_document
+    standards = clients if price_list == PRIX_STANDARD else tarifs(PRIX_STANDARD)
+    if standard_document:
+        standards = {**standards, **standard_document}
+    tva = _taux_tva(codes)
+    regles = _remises_quantite(items, price_list)
+    calcul = marge.Affichage(codes)
+    fiches = {}
+    for it in items:
+        code = it.item_code
+        taux = tva.get(code, TVA_PAR_DEFAUT)
+        candidats = [p for p in regles.get(code, []) if not p.get("fixe") or p["fixe"] < flt(clients.get(code))]
+        d = calcul.prix(code, price_list, clients.get(code), taux, candidats)
+        if controles is not None and d["plancher"] is not None:
+            controles.add(code)
+        standard = calcul.prix(code, PRIX_STANDARD, standards.get(code), taux)["prix_ttc"]
+        visibles = sorted(d["paliers"], key=lambda p: (p["min_qty"], marge.prix_palier(clients.get(code), p)))
+        fiche = _fiche_prix(it, d["prix_ttc"], standard, taux, visibles)
+        fiche["cumuls"] = sorted({p["cumul"] for p in regles.get(code, []) if p.get("cumul")})
+        fiches[code] = fiche
+    return fiches
+
+
+def _fiche_prix(it, p_client, p_std, taux, paliers) -> dict:
+    """Uniquement des valeurs publiques, sans le coût ni le détail des paliers écartés."""
     code = it.item_code
-    p_client = prix_client.get(code)
-    p_std = prix_standard.get(code)
     remise = 0.0
     if p_client is not None and p_std and p_std > 0:
         remise = max(0.0, round((p_std - p_client) / p_std * 100, 1))
-    taux = tva.get(code, TVA_PAR_DEFAUT)
     return {
         "item_code": code,
         "item_name": it.item_name,
@@ -751,7 +663,7 @@ def _fiche_prix(it, prix_client, prix_standard, tva, remises) -> dict:
         "prix_ht": round(p_client / (1 + taux / 100), 3) if p_client is not None else None,
         "prix_standard_ttc": p_std,
         "remise_pct": remise,
-        "remises_quantite": remises.get(code, []),
+        "remises_quantite": paliers,
     }
 
 
@@ -791,17 +703,7 @@ def _details_articles(item_codes: list[str], price_list: str) -> list[dict]:
         "Item", filters={"variant_of": ["in", modeles], "disabled": 0, "is_sales_item": 1},
         fields=CHAMPS_ITEM, order_by="item_name",
     ) if modeles else []
-    codes_prix = [c for c in cles if not par_code[c].has_variants] + [v.item_code for v in variantes]
-    prix_client = _prix(codes_prix + modeles, price_list)
-    prix_standard = prix_client if price_list == PRIX_STANDARD else _prix(codes_prix + modeles, PRIX_STANDARD)
-    # Comme get_item_details : une variante sans prix propre prend le prix de son modèle.
-    for v in variantes:
-        for prix in (prix_client, prix_standard):
-            if v.item_code not in prix and v.variant_of in prix:
-                prix[v.item_code] = prix[v.variant_of]
-    tva = _taux_tva(codes_prix)
-    remises = _remises_quantite([{"item_code": c, "item_group": par_code[c].item_group} for c in cles if not par_code[c].has_variants]
-                                + [{"item_code": v.item_code, "item_group": v.item_group} for v in variantes], price_list)
+    prix = _fiches_prix([par_code[c] for c in cles if not par_code[c].has_variants] + variantes, price_list)
 
     attributs_variantes = defaultdict(dict)  # variante -> {attribut: valeur}
     if variantes:
@@ -830,14 +732,14 @@ def _details_articles(item_codes: list[str], price_list: str) -> list[dict]:
     for c in cles:
         it = par_code[c]
         if not it.has_variants:
-            fiche = _fiche_prix(it, prix_client, prix_standard, tva, remises)
+            fiche = prix[c]
             fiche["lien_site"] = lien_produit(*sur_le_site.get(c, (None, None)))
             out.append(fiche)
             continue
         base_modele, id_modele = sur_le_site.get(c, (None, None))
         fiches = []
         for v in variantes_par_modele.get(c, []):
-            f = _fiche_prix(v, prix_client, prix_standard, tva, remises)
+            f = prix[v.item_code]
             f["attributs"] = attributs_variantes.get(v.item_code, {})
             # Une variante absente du site n'y a pas de page : pas de lien (la carte garde celui du modèle).
             f["lien_site"] = (lien_variante(base_modele, id_modele, f["attributs"])
@@ -851,7 +753,7 @@ def _details_articles(item_codes: list[str], price_list: str) -> list[dict]:
                 "valeurs": sorted(valeurs, key=lambda val: (ordre_valeurs.get((nom, val), 9999), val)),
             })
         prix_connus = [f["prix_ttc"] for f in fiches if f["prix_ttc"] is not None]
-        carte = _fiche_prix(it, {}, {}, tva, {})
+        carte = _fiche_prix(it, None, None, TVA_PAR_DEFAUT, [])
         carte.update({
             "est_modele": True,
             "nb_variantes": len(fiches),
@@ -1022,11 +924,8 @@ def _lignes_liste(codes: list[str], price_list: str) -> list[dict]:
                                             "has_variants": 0}, fields=CHAMPS_ITEM)
     par_code = {i.item_code: i for i in items}
     codes = [c for c in codes if c in par_code]
-    prix_client = _prix(codes, price_list)
-    prix_standard = prix_client if price_list == PRIX_STANDARD else _prix(codes, PRIX_STANDARD)
-    tva = _taux_tva(codes)
-    remises = _remises_quantite([{"item_code": c, "item_group": par_code[c].item_group} for c in codes], price_list)
-    fiches = [_fiche_prix(par_code[c], prix_client, prix_standard, tva, remises) for c in codes]
+    prix = _fiches_prix(items, price_list)
+    fiches = [prix[c] for c in codes]
     ordre = {}
     for f in fiches:
         ordre.setdefault(f["item_group"] or "", len(ordre))
@@ -1037,26 +936,28 @@ def _cumuls_mixtes(lignes: list[dict], quantites: dict) -> dict:
     """{règle à seuil cumulé : quantité totale des articles demandés qu'elle couvre}. Fonction pure."""
     cumuls = defaultdict(float)
     for d in lignes or []:
-        for n in {p.get("regle") for p in d.get("remises_quantite") or [] if p.get("mixte") and p.get("regle")}:
+        cles = d.get("cumuls") or {p["regle"] for p in d.get("remises_quantite") or [] if p.get("mixte")}
+        for n in cles:
             cumuls[n] += flt(quantites.get(d["item_code"]))
     return dict(cumuls)
 
 
 def _quantite_palier(p: dict, qte, cumuls) -> float:
     """La quantité qui compte pour ce palier : le cumul de sa règle si son seuil est cumulé, sinon la ligne."""
-    if p.get("mixte") and cumuls and p.get("regle") in cumuls:
-        return flt(cumuls[p["regle"]])
+    cle = p.get("cumul") or p.get("regle")
+    if p.get("mixte") and cumuls and cle in cumuls:
+        return flt(cumuls[cle])
     return flt(qte)
 
 
-def _palier_pour(paliers: list[dict], qte: int, cumuls: dict = None) -> tuple[dict | None, dict | None]:
+def _palier_pour(paliers: list[dict], qte: int, cumuls: dict = None, prix=100) -> tuple[dict | None, dict | None]:
     """(palier atteint pour cette quantité, prochain palier) parmi les paliers triés. `cumuls` (cf.
     _cumuls_mixtes) : quantités totales par règle à seuil cumulé ; sans lui, tout se compte à la ligne."""
     atteint = None
     prochain = None
     for p in paliers or []:
         if flt(p["min_qty"]) <= _quantite_palier(p, qte, cumuls):
-            if not atteint or flt(p["pct"]) > flt(atteint["pct"]):
+            if not atteint or marge.prix_palier(prix, p) < marge.prix_palier(prix, atteint):
                 atteint = p
         elif prochain is None:
             prochain = p
@@ -1066,17 +967,37 @@ def _palier_pour(paliers: list[dict], qte: int, cumuls: dict = None) -> tuple[di
 def _texte_palier(p: dict | None) -> str:
     if not p:
         return ""
-    texte = "-%s %% dès %s" % (_fmt_nombre(p["pct"]), _fmt_nombre(p["min_qty"]))
+    if p.get("fixe"):
+        offre = "%s DT" % _fmt_nombre(p["fixe"])
+    elif p.get("montant"):
+        offre = "-%s DT" % _fmt_nombre(p["montant"])
+    else:
+        offre = "-%s %%" % _fmt_nombre(p["pct"])
+    texte = "%s dès %s" % (offre, _fmt_nombre(p["min_qty"]))
     return texte + (" (%s)" % p["portee"] if p.get("portee") else "")
+
+
+def promotions(fiches):
+    """Les règles de groupe sont enregistrées par article pour ne jamais généraliser une offre."""
+    return {"paliers_par_article": {f["item_code"]: f["remises_quantite"] for f in fiches}}
+
+
+def _prix_promo(fiche):
+    prix = fiche["prix_ttc"]
+    if not prix:
+        return None
+    candidats = (marge.prix_palier(prix, p) for p in fiche.get("remises_quantite") or [])
+    meilleur = min(candidats, default=prix)
+    return round(meilleur, 3) if 0 < meilleur < prix else None
 
 
 def _ligne_document(d: dict, qte: int, cumuls: dict = None) -> dict:
     """Ligne « Articles doc » d'une fiche prix pour une quantité : prix unitaire du client,
     prix standard et remise, palier de quantité atteint / suivant, total TTC remisé."""
-    atteint, prochain = _palier_pour(d.get("remises_quantite"), qte, cumuls)
+    atteint, prochain = _palier_pour(d.get("remises_quantite"), qte, cumuls, d["prix_ttc"])
     total = None
     if d["prix_ttc"] is not None:
-        total = round(flt(d["prix_ttc"]) * qte * (1 - flt(atteint["pct"]) / 100 if atteint else 1), 3)
+        total = round(marge.prix_palier(d["prix_ttc"], atteint or {}) * qte, 3)
     return {
         "articles": d["item_code"],
         "group_articles": d["item_group"],
@@ -1086,6 +1007,7 @@ def _ligne_document(d: dict, qte: int, cumuls: dict = None) -> dict:
         "tva": _fmt_nombre(d["tva"]),
         "prix_ht": _fmt_nombre(d["prix_ht"]),
         "prix_ttc": _fmt_nombre(d["prix_ttc"]),
+        "prix_ttc_promo": _fmt_nombre(_prix_promo(d)),
         "rem": 0,
         "custom_quantite": qte,
         "custom_prix_standard": _fmt_nombre(d["prix_standard_ttc"]) if d.get("remise_pct") else "",
@@ -1094,6 +1016,15 @@ def _ligne_document(d: dict, qte: int, cumuls: dict = None) -> dict:
         "custom_prochain_palier": _texte_palier(prochain),
         "custom_total_ttc": _fmt_nombre(total),
     }
+
+
+@frappe.whitelist(allow_guest=True)
+def actualiser_selection(token, articles):
+    """Reprendre les quantités sauvegardées dans le navigateur, jamais ses anciens tarifs."""
+    customer = _client_du_token(token)
+    quantites = _articles_demandes(articles)
+    fiches = _lignes_liste(list(quantites), liste_de_prix_du_client(customer))
+    return [dict(f, qte=quantites[f["item_code"]]) for f in fiches]
 
 
 @frappe.whitelist(allow_guest=True)
@@ -1123,6 +1054,7 @@ def creer_liste_prix(token, articles):
         "naming_series": NAMING_SERIES,
         "liste_des_prix": price_list,
         "custom_client": customer,
+        "promo_json": json.dumps(promotions(details)),
         "génrer_automatique": 0,
         "group_articles": [{"goup_articles": g} for g in groupes],
         "liste_articles": [_ligne_document(d, quantites[d["item_code"]], cumuls) for d in details],

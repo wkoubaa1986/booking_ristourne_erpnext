@@ -256,6 +256,7 @@ after_migrate = [
 jinja = {
     "methods": [
         "booking_ristourne.impression.aqua_identite",
+        "booking_ristourne.impression.aqua_prix_liste",
         "booking_ristourne.impression.aqua_marges_css",
         "booking_ristourne.impression.aqua_pied_page",
         # Description de l'article resserrée (listes et tableaux) sur devis, commande, BL et facture.
