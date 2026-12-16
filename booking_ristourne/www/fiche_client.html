@@ -1568,7 +1568,8 @@ function ajouterCarte(btn) {
   }
   ajouterArticle({ item_code: article.item_code, item_name: article.item_name, prix_ttc: article.prix_ttc,
     prix_standard_ttc: article.prix_standard_ttc || null, remise_pct: article.remise_pct || 0,
-    remises_quantite: article.remises_quantite || [], cumuls: article.cumuls || [], qte: 1 });
+    remises_quantite: article.remises_quantite || [], prix_unitaires: article.prix_unitaires || {},
+    cumuls: article.cumuls || [], qte: 1 });
 }
 
 /* --- sélection (liste de prix en cours) --- */
@@ -1652,7 +1653,8 @@ function totalLigne(s, cumuls) {
   if (s.prix_ttc === null || s.prix_ttc === undefined) return null;
   const qte = Math.max(1, parseInt(s.qte, 10) || 1);
   const { atteint } = palierPour(s.remises_quantite, qte, cumuls || cumulsSelection(), s.prix_ttc);
-  return prixPalier(s.prix_ttc, atteint) * qte;
+  const unitaire = atteint && s.prix_unitaires && s.prix_unitaires[atteint.regle];
+  return (unitaire ?? prixPalier(s.prix_ttc, atteint)) * qte;
 }
 
 function changerQte(code, valeur) {

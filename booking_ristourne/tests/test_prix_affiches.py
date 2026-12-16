@@ -61,6 +61,23 @@ class TestParcours(unittest.TestCase):
         self.assertEqual(C._ligne_document(a, 2)["custom_prochain_palier"], "-1 DT dès 20")
         self.assertEqual(C._ligne_document(a, 30)["custom_total_ttc"], "960")
 
+    def test_commande_et_fiche_meme_remise_atteinte(self):
+        a = C._fiches_prix(self.articles, "Pro")["A"]
+        for q, prix in ((5, 33), (10, 31.35), (30, 31.35), (70, 31.35)):
+            with self.subTest(q=q):
+                ligne = C._ligne_document(a, q)
+                self.assertAlmostEqual(float(ligne["custom_total_ttc"]), prix * q)
+                self.assertNotIn("10 %", ligne["custom_remise_quantite"])
+                self.assertNotIn("15 %", ligne["custom_remise_quantite"])
+                if q >= 10:
+                    self.assertEqual(ligne["custom_prochain_palier"], "")
+
+    def test_arrondi_unitaire_avant_le_total_de_la_selection(self):
+        self.calcul.couts["A"] = 3.2
+        a = C._fiches_prix(self.articles, "Pro", prix_document={"A": 4.75})["A"]
+        self.assertEqual(a["prix_unitaires"], {"R10": 4.513})
+        self.assertEqual(C._ligne_document(a, 30)["custom_total_ttc"], "135.39")
+
     def test_reprise_du_navigateur_sans_reutiliser_son_tarif(self):
         with patch.object(C, "_client_du_token", return_value="C"), patch.object(C, "liste_de_prix_du_client", return_value="Pro"):
             a, = C.actualiser_selection("jeton", [dict(item_code="A", qte=14, prix_ttc=1, remises_quantite=PALIERS)])

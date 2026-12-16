@@ -37,6 +37,7 @@ import requests
 from frappe import _
 from frappe.utils import cint, flt
 from customization_app import marge_minimale as marge
+from customization_app.marge_minimale import palier_pour as _palier_pour
 from customization_app.tarifs_affichage import (
     TVA_PAR_DEFAUT, paliers as _remises_quantite, portee as _portee, prix as _prix, taux_tva as _taux_tva,
 )
@@ -664,6 +665,8 @@ def _fiche_prix(it, p_client, p_std, taux, paliers) -> dict:
         "prix_standard_ttc": p_std,
         "remise_pct": remise,
         "remises_quantite": paliers,
+        "prix_unitaires": {p["regle"]: marge.prix_unitaire_palier(p_client, p)
+                            for p in paliers if p.get("regle") and p_client is not None},
     }
 
 
@@ -942,28 +945,6 @@ def _cumuls_mixtes(lignes: list[dict], quantites: dict) -> dict:
     return dict(cumuls)
 
 
-def _quantite_palier(p: dict, qte, cumuls) -> float:
-    """La quantité qui compte pour ce palier : le cumul de sa règle si son seuil est cumulé, sinon la ligne."""
-    cle = p.get("cumul") or p.get("regle")
-    if p.get("mixte") and cumuls and cle in cumuls:
-        return flt(cumuls[cle])
-    return flt(qte)
-
-
-def _palier_pour(paliers: list[dict], qte: int, cumuls: dict = None, prix=100) -> tuple[dict | None, dict | None]:
-    """(palier atteint pour cette quantité, prochain palier) parmi les paliers triés. `cumuls` (cf.
-    _cumuls_mixtes) : quantités totales par règle à seuil cumulé ; sans lui, tout se compte à la ligne."""
-    atteint = None
-    prochain = None
-    for p in paliers or []:
-        if flt(p["min_qty"]) <= _quantite_palier(p, qte, cumuls):
-            if not atteint or marge.prix_palier(prix, p) < marge.prix_palier(prix, atteint):
-                atteint = p
-        elif prochain is None:
-            prochain = p
-    return atteint, prochain
-
-
 def _texte_palier(p: dict | None) -> str:
     if not p:
         return ""
@@ -986,7 +967,7 @@ def _prix_promo(fiche):
     prix = fiche["prix_ttc"]
     if not prix:
         return None
-    candidats = (marge.prix_palier(prix, p) for p in fiche.get("remises_quantite") or [])
+    candidats = (marge.prix_unitaire_palier(prix, p) for p in fiche.get("remises_quantite") or [])
     meilleur = min(candidats, default=prix)
     return round(meilleur, 3) if 0 < meilleur < prix else None
 
@@ -997,7 +978,7 @@ def _ligne_document(d: dict, qte: int, cumuls: dict = None) -> dict:
     atteint, prochain = _palier_pour(d.get("remises_quantite"), qte, cumuls, d["prix_ttc"])
     total = None
     if d["prix_ttc"] is not None:
-        total = round(marge.prix_palier(d["prix_ttc"], atteint or {}) * qte, 3)
+        total = round(marge.prix_unitaire_palier(d["prix_ttc"], atteint or {}) * qte, 3)
     return {
         "articles": d["item_code"],
         "group_articles": d["item_group"],
