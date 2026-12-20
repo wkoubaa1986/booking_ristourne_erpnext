@@ -178,6 +178,56 @@ class TestEnPlusDeLaRistourne(unittest.TestCase):
         self.assertEqual(sales_order._infer_applied_from_so(self._so(custom_ristourne_applied_amount=40, discount_amount=40), 100), 40.0)
 
 
+class TestQuiAccorde(unittest.TestCase):
+    """« La cagnotte ne s'accorde que manuellement ; ceux qui l'accordent, c'est paramétrable. » (20/12/2026)"""
+
+    def test_la_direction_accorde_toujours(self):
+        self.assertTrue(P.peut_accorder_de("patron@x.tn", ["Sales User", P.DIRECTION], []))
+
+    def test_une_personne_designee_accorde(self):
+        self.assertTrue(P.peut_accorder_de("salma@x.tn", ["Sales User"], ["nejib@x.tn", "salma@x.tn"]))
+
+    def test_un_vendeur_non_designe_n_accorde_pas(self):
+        self.assertFalse(P.peut_accorder_de("vendeur@x.tn", ["Sales User", "Sales Manager"], ["salma@x.tn"]))
+
+    def test_liste_vide_la_direction_seule(self):
+        self.assertFalse(P.peut_accorder_de("vendeur@x.tn", ["Sales User"], []))
+        self.assertFalse(P.peut_accorder_de("", [], [""]))
+        self.assertFalse(P.peut_accorder_de(None, None, None))
+
+    def test_la_validation_exige_le_droit_avant_tout_controle(self):
+        source = inspect.getsource(P._valider_source)
+        self.assertLess(source.index("_exiger_accordeur()"), source.index("_controler_apporteur(doc, conf)"))
+        self.assertIn('_exiger_accordeur("retirer")', source)
+        for fonction in (P.accorder, P.retirer):
+            corps = inspect.getsource(fonction)
+            self.assertIn("_exiger_accordeur(", corps)
+            self.assertLess(corps.index("_exiger_accordeur("), corps.index("frappe.get_doc("))
+
+    def test_le_reglage_et_les_champs_non_copies(self):
+        with open(os.path.join(ICI, "fixtures", "doctype.json"), encoding="utf-8") as f:
+            doctypes = [d for d in json.load(f)]
+        noms = [d["name"] for d in doctypes]
+        self.assertLess(noms.index(P.ACCORDEURS), noms.index(P.REGLAGES), "la table fille s'installe avant le réglage")
+        fille = doctypes[noms.index(P.ACCORDEURS)]
+        self.assertEqual(fille["istable"], 1)
+        self.assertEqual([(c["fieldname"], c["options"]) for c in fille["fields"]], [("utilisateur", "User")])
+        champ = next(c for c in doctypes[noms.index(P.REGLAGES)]["fields"] if c["fieldname"] == P.CHAMP_ACCORDEURS)
+        self.assertEqual((champ["fieldtype"], champ["options"]), ("Table MultiSelect", P.ACCORDEURS))
+        with open(os.path.join(ICI, "fixtures", "custom_field.json"), encoding="utf-8") as f:
+            champs = {c["fieldname"]: c for c in json.load(f) if c["dt"] == "Sales Order"}
+        # Dupliquer une commande ne doit jamais accorder une cagnotte.
+        for nom in (P.CHAMP_APPORTEUR, P.CHAMP_TAUX):
+            self.assertEqual(champs[nom]["no_copy"], 1)
+
+    def test_l_ecran_ne_laisse_accorder_que_les_autorises(self):
+        with open(os.path.join(ICI, "public", "js", "sales_order_projets.js"), encoding="utf-8") as f:
+            js = f.read()
+        for attendu in ("c.peut_accorder", "💼 Accorder une cagnotte", "Retirer la cagnotte accordée",
+                        "`${API}.accorder`", "`${API}.retirer`"):
+            self.assertIn(attendu, js)
+
+
 class TestBranchements(unittest.TestCase):
     def test_les_fonctions_ouvertes_sans_connexion(self):
         ouvertes = {n for n, f in vars(P).items()

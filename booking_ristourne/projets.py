@@ -7,7 +7,10 @@ disponible ; dans la fiche client un onglet où on trace ce qu'on a donné, où 
 quelle commande ; lorsqu'on applique, ça devient une remise directe sur sa commande, en plus de la ristourne. »
 
 LE CIRCUIT
-1. Sur la commande du CLIENT FINAL, le vendeur remplit « Apporté par » (un client pro) AVANT de valider.
+1. Sur la commande du CLIENT FINAL, une PERSONNE DÉSIGNÉE accorde la cagnotte : « Apporté par » (un client pro)
+   sur le brouillon, ou le bouton « 💼 Accorder une cagnotte » sur une commande déjà validée (`accorder`).
+   « La cagnotte ne s'accorde que manuellement, ceux qui l'accordent c'est paramétrable » (20/12) : la direction
+   + la liste « Qui peut accorder » d'AquaWorld Settings. Rien n'est jamais accordé tout seul.
 2. À la validation : un « Projet Apporte » naît, « En attente », avec le montant prévu.
 3. À chaque bon de livraison validé (ou retour) de cette commande : le montant GAGNÉ est recalculé sur ce qui
    est réellement livré — par ligne, le plus petit entre taux × HT vendu et (HT vendu − prix pro HT).
@@ -22,7 +25,7 @@ CE QUI NE DONNE RIEN : main d'œuvre, livraison et tout article non stocké ; un
 pro ; un article vendu au prix du pro ou en dessous.
 
 Fonctions PURES (testées sans base) : `commission_ligne`, `facteur_ht`, `choisir_prix`, `calculer_lignes`,
-`solde_de`, `lire_groupes`, `est_oui`.
+`solde_de`, `lire_groupes`, `est_oui`, `peut_accorder_de`.
 """
 from __future__ import annotations
 
@@ -35,6 +38,8 @@ from frappe.utils import add_months, cint, flt, formatdate, getdate, now_datetim
 APPORTE = "Projet Apporte"
 UTILISE = "Projet Utilise"
 REGLAGES = "AquaWorld Settings"
+ACCORDEURS = "AquaWorld Accordeur Projet"      # table du réglage : qui peut accorder une cagnotte
+CHAMP_ACCORDEURS = "projets_accordeurs"
 
 # Champs de la commande client
 CHAMP_APPORTEUR = "custom_apporte_par"
@@ -171,6 +176,11 @@ def calculer_lignes(lignes, prix, taux, jour=None) -> dict:
     return {"montant": _r(total), "ht": _r(ht_total), "lignes": out}
 
 
+def peut_accorder_de(utilisateur, roles, designes) -> bool:
+    """Accorder une cagnotte est une décision : la direction, et les personnes désignées dans le réglage."""
+    return DIRECTION in (roles or ()) or bool(utilisateur) and utilisateur in set(designes or ())
+
+
 def solde_de(libere, utilise, attente=0.0) -> dict:
     """La cagnotte d'un pro. PURE. `a_regulariser` : utilisé au-delà du libéré (projet annulé ou retourné après coup)."""
     libere, utilise = _r(libere), _r(utilise)
@@ -210,6 +220,30 @@ def poser_defauts():
 
 def _direction() -> bool:
     return DIRECTION in frappe.get_roles()
+
+
+def accordeurs() -> list:
+    """Les utilisateurs désignés dans AquaWorld Settings → « Projets apportés » (la direction n'a pas à y figurer)."""
+    if not frappe.db.exists("DocType", ACCORDEURS):
+        return []
+    return frappe.get_all(ACCORDEURS, filters={"parent": REGLAGES, "parenttype": REGLAGES, "parentfield": CHAMP_ACCORDEURS},
+                          pluck="utilisateur", order_by="idx")
+
+
+def peut_accorder(utilisateur=None) -> bool:
+    utilisateur = utilisateur or frappe.session.user
+    return peut_accorder_de(utilisateur, frappe.get_roles(utilisateur), accordeurs())
+
+
+def _noms_accordeurs() -> str:
+    noms = [frappe.db.get_value("User", u, "full_name") or u for u in accordeurs()]
+    return ", ".join(noms) if noms else "la direction"
+
+
+def _exiger_accordeur(action="accorder"):
+    if not peut_accorder():
+        frappe.throw("Cagnotte Projets : vous n'êtes pas autorisé à %s une cagnotte. Demandez à : %s."
+                     % (action, _noms_accordeurs()), frappe.PermissionError)
 
 
 # ---------------------------------------------------------------------------
@@ -361,12 +395,19 @@ def _controler_apporteur(doc, conf):
 def _valider_source(doc, avant):
     apporteur = doc.get(CHAMP_APPORTEUR)
     if not apporteur:
+        if avant and avant.get(CHAMP_APPORTEUR):
+            _exiger_accordeur("retirer")
         if flt(doc.get(CHAMP_TAUX)):
             doc.set(CHAMP_TAUX, 0)
         return
     conf = reglages()
-    change = not avant or avant.get(CHAMP_APPORTEUR) != apporteur or avant.customer != doc.customer
+    # Une commande corrigée (« Amend ») reprend la décision déjà prise sur celle qu'elle remplace.
+    reference = avant or (doc.get("amended_from") and frappe.db.get_value(
+        "Sales Order", doc.amended_from, [CHAMP_APPORTEUR, "customer"], as_dict=True))
+    change = not reference or reference.get(CHAMP_APPORTEUR) != apporteur or reference.customer != doc.customer
     if change:
+        # Accorder est un geste voulu, fait par une personne désignée — jamais une conséquence de la saisie.
+        _exiger_accordeur()
         _controler_apporteur(doc, conf)
     taux = flt(doc.get(CHAMP_TAUX))
     ancien = flt(avant.get(CHAMP_TAUX)) if avant else 0.0
@@ -477,6 +518,81 @@ def apres_validation(doc, method=None):
         return
     _creer_projet(doc)
     _consommer(doc)
+
+
+def _trace(doc, texte):
+    """Une ligne dans le fil de la commande : qui a accordé / retiré, et quand."""
+    try:
+        doc.add_comment("Comment", texte)
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Cagnotte Projets : trace sur %s" % doc.name)
+
+
+def _taux_demande(taux, conf) -> float:
+    """Le taux d'une commande : celui du réglage ; un autre taux n'est posé que par la direction."""
+    taux = flt(taux)
+    if taux <= 0 or (abs(taux - conf["taux"]) > TOL and not _direction()):
+        taux = conf["taux"]
+    if taux > 100:
+        frappe.throw("Le taux du projet ne peut pas dépasser 100 %.")
+    return taux
+
+
+@frappe.whitelist()
+def accorder(sales_order, apporteur, taux=None) -> dict:
+    """Commande DÉJÀ validée du client final : une personne désignée accorde la cagnotte au pro qui l'a apportée.
+    (Sur un brouillon, elle remplit « Apporté par » : la validation fait le reste.)"""
+    _exiger_accordeur()
+    doc = frappe.get_doc("Sales Order", sales_order)
+    doc.check_permission("read")
+    if doc.docstatus != 1:
+        frappe.throw("Cette commande n'est pas validée : remplissez « Apporté par » puis enregistrez-la.")
+    if not apporteur or not frappe.db.exists("Customer", apporteur):
+        frappe.throw("Choisissez le client pro qui a apporté cette affaire.")
+    existant = _projet_de(doc.name)
+    if existant:
+        deja = frappe.db.get_value(APPORTE, existant, ["statut", "apporteur"], as_dict=True)
+        if deja.statut != ANNULE:
+            frappe.throw("Une cagnotte est déjà accordée sur cette commande, à %s. Retirez-la d'abord." % deja.apporteur)
+    conf = reglages()
+    taux = _taux_demande(taux, conf)
+    if taux <= 0:
+        frappe.throw("La cagnotte Projets est éteinte (taux à 0 dans AquaWorld Settings → Projets apportés).")
+    doc.set(CHAMP_APPORTEUR, apporteur)
+    doc.set(CHAMP_TAUX, taux)
+    _controler_apporteur(doc, conf)
+    doc.db_set({CHAMP_APPORTEUR: apporteur, CHAMP_TAUX: taux})
+    _creer_projet(doc)
+    nom = _projet_de(doc.name)
+    liberer([nom])          # déjà livrée et payée : disponible tout de suite
+    projet = frappe.get_doc(APPORTE, nom)
+    pro = frappe.db.get_value("Customer", apporteur, "customer_name") or apporteur
+    _trace(doc, "💼 Cagnotte Projets accordée à %s (%s %% du hors taxe) par %s."
+           % (escape(pro), "%g" % taux, escape(frappe.utils.get_fullname(frappe.session.user))))
+    return {"projet": _projet_public(projet), "apporteur": apporteur, "apporteur_nom": pro}
+
+
+@frappe.whitelist()
+def retirer(sales_order) -> dict:
+    """Commande validée : la cagnotte accordée par erreur est retirée (trace gardée, état « Annulé »).
+    Ce que le pro en avait déjà utilisé reste dans son relevé, « à régulariser »."""
+    _exiger_accordeur("retirer")
+    doc = frappe.get_doc("Sales Order", sales_order)
+    doc.check_permission("read")
+    if doc.docstatus != 1:
+        frappe.throw("Cette commande n'est pas validée : videz « Apporté par » puis enregistrez-la.")
+    nom = _projet_de(doc.name)
+    apporteur = doc.get(CHAMP_APPORTEUR) or (frappe.db.get_value(APPORTE, nom, "apporteur") if nom else None)
+    if not apporteur:
+        frappe.throw("Aucune cagnotte n'est accordée sur cette commande.")
+    qui = frappe.utils.get_fullname(frappe.session.user)
+    if nom:
+        frappe.db.set_value(APPORTE, nom, {"statut": ANNULE, "montant": 0, "montant_libere": 0,
+                                           "motif": "Retirée par %s le %s" % (qui, formatdate(nowdate()))})
+    doc.db_set({CHAMP_APPORTEUR: None, CHAMP_TAUX: 0})
+    pro = frappe.db.get_value("Customer", apporteur, "customer_name") or apporteur
+    _trace(doc, "💼 Cagnotte Projets retirée à %s par %s." % (escape(pro), escape(qui)))
+    return {"apporteur": apporteur, "apporteur_nom": pro, "solde": solde(apporteur)}
 
 
 def avant_annulation(doc, method=None):
@@ -612,7 +728,8 @@ def _note_disponible(s) -> str:
 def contexte() -> dict:
     """Pour le formulaire de la commande : qui peut être apporteur, à quel taux, et si l'utilisateur est de la direction."""
     conf = reglages()
-    return {"groupes": conf["groupes"], "taux": conf["taux"], "direction": _direction()}
+    return {"groupes": conf["groupes"], "taux": conf["taux"], "direction": _direction(),
+            "peut_accorder": peut_accorder(), "accordeurs": _noms_accordeurs()}
 
 
 @frappe.whitelist()
