@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import frappe
 
-from booking_ristourne import catalogue_client, jobs, listes_prix, ristourne, sales_order
+from booking_ristourne import catalogue_client, jobs, listes_prix, projets, ristourne, sales_order
 
 CONNEXION = {"send_login_code", "verify_login_code"}
 PAR_JETON = {
@@ -28,6 +28,8 @@ PAR_JETON = {
     # une liste de prix : par le jeton de la fiche, ou par la clé d'un lien envoyé par l'équipe (listes_prix.py)
     "listes_prix": {"ouvrir"},
     "sales_order": set(),
+    # cagnotte « Projets » : le relevé du pro dans sa fiche (20/12/2026)
+    "projets": {"releve_fiche"},
 }
 
 
@@ -42,10 +44,11 @@ class TestCeQuiRepondSansConnexion(unittest.TestCase):
         self.assertEqual(_ouvertes(catalogue_client), PAR_JETON["catalogue_client"])
         self.assertEqual(_ouvertes(listes_prix), PAR_JETON["listes_prix"])
         self.assertEqual(_ouvertes(sales_order), set())
+        self.assertEqual(_ouvertes(projets), PAR_JETON["projets"])
 
     def test_hors_connexion_elles_ne_recoivent_que_le_jeton(self):
         for module, noms in ((ristourne, PAR_JETON["ristourne"]), (catalogue_client, PAR_JETON["catalogue_client"]),
-                             (listes_prix, PAR_JETON["listes_prix"])):
+                             (listes_prix, PAR_JETON["listes_prix"]), (projets, PAR_JETON["projets"])):
             for nom in noms:
                 parametres = list(inspect.signature(getattr(module, nom)).parameters)
                 self.assertEqual(parametres[0], "token", nom)

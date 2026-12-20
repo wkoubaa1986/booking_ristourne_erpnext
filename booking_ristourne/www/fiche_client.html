@@ -275,6 +275,14 @@
     .tab-button { min-width:0; min-height:46px; border-radius:8px; border-color:#dbe5ed; background:#f3f6f9; color:#334b5f; font-size:14px; }
     .tab-button.active { background:#155f99; border-color:#155f99; }
     .tab-content { margin-top:0; }
+    .tab-button[hidden] { display:none; }
+    .project-list { list-style:none; margin:0; padding:0; }
+    .project-item { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px 14px; padding:12px 0; border-top:1px solid #e6edf3; }
+    .project-item:first-child { border-top:0; padding-top:2px; }
+    .project-main { min-width:0; flex:1 1 220px; line-height:1.5; }
+    .project-main strong { display:block; color:#16354f; overflow-wrap:anywhere; }
+    .project-side { text-align:right; flex:0 0 auto; margin-left:auto; line-height:1.5; }
+    .project-side strong { display:block; font-size:18px; color:#16354f; white-space:nowrap; }
     .conditions-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:14px; }
     .condition { padding:13px; background:#f4f7fa; border-radius:8px; line-height:1.5; }
     .condition strong { display:block; color:#16354f; }
@@ -442,6 +450,7 @@
     <button type="button" class="tab-button" id="nav-catalogue" role="tab" data-tab="tab-catalogue" aria-controls="tab-catalogue" aria-selected="false" tabindex="-1">Catalogue et tarifs</button>
     <button type="button" class="tab-button" id="nav-ristournes" role="tab" data-tab="tab-ristournes" aria-controls="tab-ristournes" aria-selected="false" tabindex="-1">Mes ristournes</button>
     <button type="button" class="tab-button" id="nav-achats" role="tab" data-tab="tab-achats" aria-controls="tab-achats" aria-selected="false" tabindex="-1">Mes achats</button>
+    <button type="button" class="tab-button" id="nav-projets" role="tab" data-tab="tab-projets" aria-controls="tab-projets" aria-selected="false" tabindex="-1" hidden>Mes projets</button>
   </nav>
 
   <section id="tab-info" class="tab-content active" role="tabpanel" aria-labelledby="nav-compte" tabindex="0">
@@ -502,6 +511,17 @@
     </div>
     <div id="info-content">Chargement des informations personnalisées…</div>
   </section>
+  <section id="tab-projets" class="tab-content" role="tabpanel" aria-labelledby="nav-projets" tabindex="0" hidden>
+    <div class="account-box" id="projets-cagnotte" aria-busy="false">
+      <div class="account-heading">
+        <h3>Ma cagnotte Projets</h3>
+        <button id="projets-actualiser" type="button" class="account-refresh">Actualiser</button>
+      </div>
+      <div id="projets-resume"><p class="account-muted">Chargement…</p></div>
+    </div>
+    <div class="account-box"><h3>Les clients que j’ai apportés</h3><div id="projets-donnes"><p class="account-muted">Chargement…</p></div></div>
+    <div class="account-box"><h3>Où ma cagnotte a été utilisée</h3><div id="projets-utilises"><p class="account-muted">Chargement…</p></div></div>
+  </section>
   <section id="tab-achats" class="tab-content" role="tabpanel" aria-labelledby="nav-achats" tabindex="0" hidden>
     <div class="account-box" id="achats-mensuels" aria-labelledby="mensuel-titre">
       <h3 id="mensuel-titre">Mes achats mensuels</h3>
@@ -543,6 +563,7 @@ function expireClientSession() {
   CLIENT_SESSION.accountRequest++;
   CLIENT_SESSION.infoRequest++;
   PURCHASES.request++;
+  PROJECTS.request++;
   document.querySelector('.container').innerHTML = '<p>Votre session a expiré. <a href="/client_login">Veuillez vous reconnecter.</a></p>';
   window.location.replace('/client_login');
 }
@@ -571,6 +592,7 @@ document.addEventListener('DOMContentLoaded', () => {
       // Trace de connexion conservée comme sur la fiche existante.
       fetch(`/api/method/booking_ristourne.ristourne.log_customer_login?token=${encodeURIComponent(token)}`).catch(() => {});
       initPurchaseHistory(token);
+      initProjects(token);
       loadDashboard(token);
       initCatalogue(customer, token);
       setInterval(() => {
@@ -590,18 +612,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
 function initAccountTabs() {
   const tabs = [...document.querySelectorAll('.tab-button')];
-  tabs.forEach((tab, index) => {
+  tabs.forEach(tab => {
     tab.addEventListener('click', () => showTab(tab.dataset.tab));
     tab.addEventListener('keydown', event => {
+      // Un onglet caché (« Mes projets » pour un client qui n'est pas concerné) ne se parcourt pas au clavier.
+      const shown = tabs.filter(t => !t.hidden), index = shown.indexOf(tab);
       let next;
-      if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
-      if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+      if (event.key === 'ArrowRight') next = (index + 1) % shown.length;
+      if (event.key === 'ArrowLeft') next = (index - 1 + shown.length) % shown.length;
       if (event.key === 'Home') next = 0;
-      if (event.key === 'End') next = tabs.length - 1;
+      if (event.key === 'End') next = shown.length - 1;
       if (next === undefined) return;
       event.preventDefault();
-      showTab(tabs[next].dataset.tab);
-      tabs[next].focus();
+      showTab(shown[next].dataset.tab);
+      shown[next].focus();
     });
   });
 }
@@ -620,6 +644,7 @@ function showTab(tabId) {
     panel.classList.toggle('active', active);
   });
   if (tabId === 'tab-achats' && PURCHASES.token && !PURCHASES.loaded) loadPurchaseHistory();
+  if (tabId === 'tab-projets' && PROJECTS.token && PROJECTS.loaded) loadProjects();
 }
 
 /* ---------- SITUATION DU COMPTE : API PUBLIQUE LIMITÉE AU TOKEN ---------- */
@@ -795,6 +820,74 @@ function renderAccountRebate(rebate) {
     html += '<p class="account-muted">Aucune ristourne active actuellement.</p>';
   }
   document.getElementById('ristourne-active-content').innerHTML = html;
+}
+
+/* ---------- MES PROJETS : CLIENTS APPORTÉS, CAGNOTTE, UTILISATIONS (booking_ristourne.projets) ---------- */
+const PROJECTS = {token:null, request:0, loaded:false};
+const PROJECT_STATES = {'Disponible':['', 'Versé dans ma cagnotte'], 'En attente':['warning', 'En attente'], 'Annulé':['neutral', 'Annulé']};
+
+function initProjects(token) {
+  PROJECTS.token = token;
+  document.getElementById('projets-actualiser').addEventListener('click', () => loadProjects());
+  loadProjects();
+}
+function projectState(project) {
+  const state = PROJECT_STATES[project.statut] || ['neutral', project.statut || ''];
+  let detail = '';
+  if (project.statut === 'Disponible' && project.libere_le) detail = 'le ' + accountDate(project.libere_le);
+  if (project.statut === 'En attente') detail = project.motif || 'La commande doit être livrée et payée';
+  return `<span class="account-status ${state[0]}">${esc(state[1])}</span>` + (detail ? `<div class="account-muted">${esc(detail)}</div>` : '');
+}
+function renderProjects(data) {
+  const balance = data.solde || {};
+  const rate = Number((data.regle || {}).taux || 0).toLocaleString('fr-FR', {maximumFractionDigits:2});
+  let summary = `<div class="account-metrics">${accountMetric('Disponible', balance.disponible)}${accountMetric('En attente', balance.en_attente)}${accountMetric('Déjà utilisé', balance.utilise)}</div>`;
+  if (Number(balance.a_regulariser) > 0) summary += `<p class="account-notice">Un projet a été annulé ou retourné après utilisation : ${esc(accountMoney(balance.a_regulariser))} seront retenus sur vos prochains projets.</p>`;
+  summary += `<p class="account-muted">Quand vous nous amenez un client, vous gagnez ${esc(rate)} % du montant hors taxe de sa commande, dans la limite de votre remise sur chaque article. La somme arrive dans votre cagnotte dès que la commande est livrée et payée. Elle se déduit ensuite de vos commandes, en plus de votre ristourne : demandez-le à votre vendeur.</p>`;
+  document.getElementById('projets-resume').innerHTML = summary;
+
+  const given = data.donnes || [];
+  document.getElementById('projets-donnes').innerHTML = given.length ? '<ul class="project-list">' + given.map(project => {
+    const pending = project.statut === 'En attente' && !Number(project.montant);
+    const amount = project.statut === 'Annulé' ? 0 : (pending ? project.prevu : project.montant);
+    return `<li class="project-item"><div class="project-main"><strong>${esc(project.client || 'Client')}</strong>
+      <span class="account-muted">Commande ${esc(project.commande || '')} du ${esc(accountDate(project.date))}</span></div>
+      <div class="project-side"><strong>${esc(accountMoney(amount))}</strong>${pending ? '<span class="account-muted">prévu</span>' : ''}${projectState(project)}</div></li>`;
+  }).join('') + '</ul>' : '<p class="account-muted">Vous ne nous avez pas encore apporté de client. Parlez-en à votre vendeur : il l’indique sur la commande du client.</p>';
+
+  const used = data.utilises || [];
+  document.getElementById('projets-utilises').innerHTML = used.length ? '<ul class="project-list">' + used.map(use =>
+    `<li class="project-item"><div class="project-main"><strong>Commande ${esc(use.commande || '')}</strong>
+      <span class="account-muted">${esc(accountDate(use.date))}</span></div>
+      <div class="project-side"><strong>− ${esc(accountMoney(use.montant))}</strong><span class="account-muted">remise sur ma commande</span></div></li>`
+  ).join('') + '</ul>' : '<p class="account-muted">Votre cagnotte n’a encore été utilisée sur aucune commande.</p>';
+}
+async function loadProjects() {
+  const token = PROJECTS.token, requestId = ++PROJECTS.request;
+  const current = () => sessionIsCurrent(token) && requestId === PROJECTS.request;
+  const box = document.getElementById('projets-cagnotte'), refresh = document.getElementById('projets-actualiser');
+  box.setAttribute('aria-busy', 'true');
+  refresh.disabled = true;
+  try {
+    const response = await fetch('/api/method/booking_ristourne.projets.releve_fiche', {
+      method:'POST', credentials:'same-origin',
+      headers:{'Content-Type':'application/x-www-form-urlencoded', 'X-Frappe-CSRF-Token':CSRF_TOKEN},
+      body:new URLSearchParams({token}).toString()
+    });
+    const data = await response.json();
+    if (!current()) return;
+    if (authenticationFailure(response, data)) { expireClientSession(); return; }
+    if (!response.ok || !data.message || !data.message.solde) throw new Error('Projets indisponibles');
+    // L'onglet n'existe que pour un client pro, ou pour qui a déjà une cagnotte.
+    document.getElementById('nav-projets').hidden = !data.message.concerne;
+    renderProjects(data.message);
+    PROJECTS.loaded = true;
+  } catch (error) {
+    if (!current()) return;
+    document.getElementById('projets-resume').innerHTML = '<p class="account-error">Votre cagnotte est momentanément indisponible. Actualisez pour réessayer.</p>';
+  } finally {
+    if (current()) { box.setAttribute('aria-busy', 'false'); refresh.disabled = false; }
+  }
 }
 
 /* ---------- HISTORIQUE ANNUEL : DOCUMENTS DU CLIENT AUTHENTIFIÉ ---------- */

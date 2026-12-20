@@ -44,7 +44,9 @@
     if (frm.is_new()) { retirer(frm); return; }
 
     if (frm.doc.docstatus === 0) {
-      const remise = flt(frm.doc.discount_amount);
+      // La remise peut aussi porter la cagnotte « Projets » (sales_order_projets.js) : on ne montre que la part ristourne.
+      const remise = flt(frm.doc.custom_ristourne_applied_amount)
+        || Math.max(0, flt(frm.doc.discount_amount) - flt(frm.doc.custom_projets_applied_amount));
       if (toggle_on(frm) && remise > 0) {
         poser(frm,
           `🎁 <b>${__("Ristourne en cours d'application : {0}", [montant(frm, remise)])}</b> — `

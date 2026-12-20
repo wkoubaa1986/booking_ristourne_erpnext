@@ -47,7 +47,12 @@ app_license = "mit"
 # Bandeau permanent « Ristourne appliquée » sur la commande : le Client Script « Ristourne »
 # (fixture) applique la remise mais ne laisse aucune trace visible une fois la commande validée.
 # ⚠️ Servi depuis le meta de formulaire mis en cache : `bench clear-cache` après toute évolution.
-doctype_js = {"Sales Order": "public/js/sales_order_ristourne_bandeau.js"}
+doctype_js = {
+    # Deux fichiers : le bandeau de la ristourne, puis la cagnotte « Projets » (apporteur, bandeau, relevé).
+    "Sales Order": ["public/js/sales_order_ristourne_bandeau.js", "public/js/sales_order_projets.js"],
+    # Bouton « Cagnotte Projets » sur la fiche d'un client pro (le même relevé que depuis la commande).
+    "Customer": "public/js/customer_projets.js",
+}
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
@@ -250,6 +255,8 @@ after_migrate = [
     "booking_ristourne.pos_setup.sync_pos_profiles",
     # Onglet « Identité & impression » d'AquaWorld Settings : valeurs d'origine au premier passage.
     "booking_ristourne.impression.initialiser",
+    # Cagnotte « Projets » : taux, groupes et règle du client nouveau posés une fois (projets.py).
+    "booking_ristourne.projets.poser_defauts",
 ]
 
 # Formats d'impression : coordonnées de la société et marges lues dans AquaWorld Settings (impression.py).
@@ -304,6 +311,10 @@ fixtures = [
                 "custom_ristourne_avec",
                 "custom_ristourne_disponible",
                 "custom_appliquer_ristourne",
+                # Cagnotte « Projets » (projets.py) : l'apporteur sur la commande du client final, l'utilisation sur
+                # la commande du pro.
+                "custom_apporte_par", "custom_taux_projet", "custom_projet_note",
+                "custom_projets_disponible", "custom_appliquer_projets", "custom_projets_applied_amount",
                 "custom_client",
                 # lignes de « Liste prix client » (fiche client) : quantité, remises, total
                 "custom_quantite", "custom_prix_standard", "custom_remise_standard",
@@ -348,12 +359,23 @@ scheduler_events = {
         "0 10 1 1 *": [
             "booking_ristourne.jobs.yearly_generate_ristournes_job"
         ]
-    }
+    },
+    # Cagnotte « Projets » : un projet livré et payé devient disponible pour le pro qui l'a apporté.
+    "hourly": ["booking_ristourne.projets.liberer"],
 }
 doc_events = {
     "Sales Order": {
-        "on_submit": "booking_ristourne.sales_order.on_sales_order_submit",
-        "before_cancel": "booking_ristourne.sales_order.on_sales_order_cancel",
+        # Cagnotte « Projets » (projets.py) : contrôle de l'apporteur et de ce que le pro utilise.
+        "validate": "booking_ristourne.projets.valider_commande",
+        "on_submit": ["booking_ristourne.sales_order.on_sales_order_submit",
+                      "booking_ristourne.projets.apres_validation"],
+        "before_cancel": ["booking_ristourne.sales_order.on_sales_order_cancel",
+                          "booking_ristourne.projets.avant_annulation"],
+    },
+    # Le gain de l'apporteur se calcule sur ce qui est réellement livré (retours déduits).
+    "Delivery Note": {
+        "on_submit": "booking_ristourne.projets.bl_change",
+        "on_cancel": "booking_ristourne.projets.bl_change",
     },
     # Comptes liés pour la ristourne : une liaison à un seul niveau (comptes_lies.py).
     "Customer": {"validate": "booking_ristourne.comptes_lies.valider_client"},

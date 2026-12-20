@@ -306,11 +306,15 @@ def _infer_applied_from_so(so, available_to_date: float) -> float:
     Priorité: champ APPLIED_FIELDNAME si présent; sinon min(discount_amount, available_to_date).
     Clamp à >= 0 pour éviter des incohérences.
     """
+    # La remise de la commande peut aussi porter la cagnotte « Projets » (projets.py), posée EN PLUS de la
+    # ristourne : cette part-là n'est pas de la ristourne et ne consomme pas le quota.
+    projets = max(0.0, _dec(getattr(so, "custom_projets_applied_amount", 0)))
+    remise = max(0.0, _dec(getattr(so, "discount_amount", 0)) - projets)
     applied = _dec(getattr(so, APPLIED_FIELDNAME, 0))
     if applied is not None and applied > 0:
-        return float(min(applied, max(0, _dec(getattr(so, "discount_amount", 0))), max(0, _dec(available_to_date))))
+        return float(min(applied, remise, max(0, _dec(available_to_date))))
 
-    disc = _dec(getattr(so, "discount_amount", 0))
+    disc = remise
     avail = _dec(available_to_date)
     out = min(disc, avail)
     # clamp négatifs et NaN
