@@ -253,6 +253,19 @@ class TestBranchements(unittest.TestCase):
         for champ in P.DEFAUTS:
             self.assertIn(champ, reglages)
 
+    def test_le_reglage_est_a_part_d_aquaworld_settings(self):
+        # 21/12 : le réglage s'ouvre depuis l'onglet « Relances, partenaires et réglages », plus depuis AquaWorld Settings.
+        with open(os.path.join(ICI, "fixtures", "doctype.json"), encoding="utf-8") as f:
+            doctypes = {d["name"]: d for d in json.load(f)}
+        self.assertEqual(P.REGLAGES, "Config Cagnotte Projets")
+        reglage = doctypes[P.REGLAGES]
+        self.assertEqual((reglage["issingle"], reglage["istable"], reglage["custom"]), (1, 0, 1))
+        # Décider qui accorde reste à la direction.
+        self.assertEqual([(p["role"], p["write"]) for p in reglage["permissions"]], [("System Manager", 1)])
+        self.assertTrue(all(c["parent"] == P.REGLAGES for c in reglage["fields"] + reglage["permissions"]))
+        restes = [c["fieldname"] for c in doctypes["AquaWorld Settings"]["fields"] if "projets" in c["fieldname"]]
+        self.assertEqual(restes, [])
+
     def test_le_script_de_la_commande_pose_les_deux_remises(self):
         with open(os.path.join(ICI, "fixtures", "client_script.json"), encoding="utf-8") as f:
             script = next(s for s in json.load(f) if s["name"] == "Ristourne")["script"]

@@ -1,6 +1,6 @@
 // booking_ristourne — cagnotte « Projets » sur la commande (20/12/2026). Voir booking_ristourne/projets.py.
 //
-// Commande du CLIENT FINAL : une PERSONNE AUTORISÉE (direction + liste d'AquaWorld Settings) accorde la cagnotte —
+// Commande du CLIENT FINAL : une PERSONNE AUTORISÉE (direction + liste du réglage « Config Cagnotte Projets ») accorde la cagnotte —
 // champ « Apporté par » sur le brouillon, bouton « 💼 Accorder une cagnotte » (brouillon ou commande validée),
 // « Retirer la cagnotte accordée » sur une commande validée. Les autres lisent, ils ne peuvent rien accorder.
 // Dessous : ce que le pro gagnera, recalculé à chaque changement des articles. Taux : direction seule.

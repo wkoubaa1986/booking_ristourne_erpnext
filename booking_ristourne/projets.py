@@ -10,7 +10,8 @@ LE CIRCUIT
 1. Sur la commande du CLIENT FINAL, une PERSONNE DÉSIGNÉE accorde la cagnotte : « Apporté par » (un client pro)
    sur le brouillon, ou le bouton « 💼 Accorder une cagnotte » sur une commande déjà validée (`accorder`).
    « La cagnotte ne s'accorde que manuellement, ceux qui l'accordent c'est paramétrable » (20/12) : la direction
-   + la liste « Qui peut accorder » d'AquaWorld Settings. Rien n'est jamais accordé tout seul.
+   + la liste « Qui peut accorder » du réglage « Config Cagnotte Projets » (onglet « Relances, partenaires et
+   réglages », 21/12). Rien n'est jamais accordé tout seul.
 2. À la validation : un « Projet Apporte » naît, « En attente », avec le montant prévu.
 3. À chaque bon de livraison validé (ou retour) de cette commande : le montant GAGNÉ est recalculé sur ce qui
    est réellement livré — par ligne, le plus petit entre taux × HT vendu et (HT vendu − prix pro HT).
@@ -37,7 +38,7 @@ from frappe.utils import add_months, cint, flt, formatdate, getdate, now_datetim
 
 APPORTE = "Projet Apporte"
 UTILISE = "Projet Utilise"
-REGLAGES = "AquaWorld Settings"
+REGLAGES = "Config Cagnotte Projets"       # réglage à part, ouvert depuis l'onglet « Relances, partenaires et réglages »
 ACCORDEURS = "AquaWorld Accordeur Projet"      # table du réglage : qui peut accorder une cagnotte
 CHAMP_ACCORDEURS = "projets_accordeurs"
 
@@ -209,7 +210,7 @@ def reglages() -> dict:
 
 def poser_defauts():
     """after_migrate : pose les valeurs de départ tant qu'un champ n'a aucune ligne enregistrée. Le premier
-    enregistrement d'AquaWorld Settings écrirait sinon 0 partout (fonction éteinte sans décision)."""
+    enregistrement du réglage écrirait sinon 0 partout (fonction éteinte sans décision)."""
     if not frappe.db.exists("DocType", REGLAGES):
         return
     meta = frappe.get_meta(REGLAGES)
@@ -223,7 +224,7 @@ def _direction() -> bool:
 
 
 def accordeurs() -> list:
-    """Les utilisateurs désignés dans AquaWorld Settings → « Projets apportés » (la direction n'a pas à y figurer)."""
+    """Les utilisateurs désignés dans le réglage « Config Cagnotte Projets » (la direction n'a pas à y figurer)."""
     if not frappe.db.exists("DocType", ACCORDEURS):
         return []
     return frappe.get_all(ACCORDEURS, filters={"parent": REGLAGES, "parenttype": REGLAGES, "parentfield": CHAMP_ACCORDEURS},
@@ -557,7 +558,7 @@ def accorder(sales_order, apporteur, taux=None) -> dict:
     conf = reglages()
     taux = _taux_demande(taux, conf)
     if taux <= 0:
-        frappe.throw("La cagnotte Projets est éteinte (taux à 0 dans AquaWorld Settings → Projets apportés).")
+        frappe.throw("La cagnotte Projets est éteinte (taux à 0 dans « Relances, partenaires et réglages » → Cagnotte Projets).")
     doc.set(CHAMP_APPORTEUR, apporteur)
     doc.set(CHAMP_TAUX, taux)
     _controler_apporteur(doc, conf)
