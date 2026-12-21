@@ -12,6 +12,7 @@ import inspect
 import json
 import os
 import unittest
+from unittest.mock import patch
 
 import frappe
 
@@ -21,10 +22,10 @@ from booking_ristourne import sales_order
 ICI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def ligne(article, qte, ttc, ht, stocke=1, **plus):
+def ligne(article, qte, ttc, ht, **plus):
     return dict({"item_code": article, "item_name": article, "qty": qte, "uom": "Pièce", "stock_uom": "Pièce",
                  "conversion_factor": 1, "amount": ttc, "net_amount": ht, "distributed_discount_amount": 0,
-                 "stocke": stocke, "modele": None, "tva": None}, **plus)
+                 "modele": None, "tva": None}, **plus)
 
 
 def prix(article, valeur, uom="Pièce", **plus):
@@ -106,7 +107,7 @@ class TestCalculDUneCommande(unittest.TestCase):
         lignes = [
             ligne("OSMO", 1, 1190, 1000),        # son prix 880,6 TTC = 740 HT  → 150
             ligne("FILTRE", 1, 595, 500),        # son prix 535,5 TTC = 450 HT  → 50 (plafonné)
-            ligne("M-I-OD", 1, 119, 100, stocke=0),   # main d'œuvre → rien
+            ligne("M-I-OD", 1, 119, 100, service=True),   # main d'œuvre → rien
             ligne("SANS", 1, 119, 100),          # pas dans sa liste → rien
             ligne("PAREIL", 1, 119, 100),        # même prix que le public → rien
         ]
@@ -116,6 +117,61 @@ class TestCalculDUneCommande(unittest.TestCase):
         self.assertEqual(r["ht"], 1800.0)
         self.assertEqual([l["commission"] for l in r["lignes"]], [150.0, 50.0, 0.0, 0.0, 0.0])
         self.assertEqual([l["motif"] for l in r["lignes"]], ["", "plafonne", "service", "sans_prix_pro", "sans_remise"])
+
+    def test_bundle_compte_sur_la_ligne_vendue_puis_retour_partiel(self):
+        ventes = [ligne("KIT", 2, 238, 200, stocke=0), ligne("KIT", -1, -119, -100, stocke=0)]
+        resultat = P.calculer_lignes(ventes, [prix("KIT", 95.2)], 15)
+        self.assertEqual([l["commission"] for l in resultat["lignes"]], [30, -15])
+        self.assertEqual(resultat["montant"], 15)
+
+    def test_exclusion_sur_le_groupe_de_la_fiche_et_non_sur_le_stock(self):
+        fiches = {
+            "KIT": {"item_group": "Osmoseurs", "is_stock_item": 0},
+            "AUTRE": {"item_group": "Echange", "is_stock_item": 0},
+            "M-I-OD": {"item_group": "Main d’œuvre", "is_stock_item": 0},
+            "POSE": {"item_group": "Sous-groupe de pose", "is_stock_item": 0},
+            "Tr": {"item_group": "Livraison", "is_stock_item": 1},
+            "A-D": {"item_group": "Main d’œuvre", "is_stock_item": 0},  # accessoires, exception de prix_services
+        }
+        groupes = {"Main d’œuvre", "Sous-groupe de pose", "Livraison"}
+        # Le formulaire ne décide pas lui-même des exclusions.
+        lignes = [ligne(code, 1, 119, 100, service=(code == "KIT")) for code in fiches]
+        with (patch.object(P, "_fiches_articles", return_value=fiches),
+              patch.object(P, "_tva_des_articles", return_value={}),
+              patch("customization_app.prix_services.groupes_services", return_value=groupes),
+              patch.object(P, "liste_du_pro", return_value="Technicien"),
+              patch.object(P, "_prix_de_la_liste", return_value=[prix(code, 59.5) for code in fiches])):
+            resultat = P.calculer("PRO", lignes, 15)
+        self.assertEqual([l["commission"] for l in resultat["lignes"]], [15, 15, 0, 0, 0, 15])
+        self.assertEqual([l["motif"] for l in resultat["lignes"]], ["", "", "service", "service", "service", ""])
+        self.assertEqual(resultat["montant"], 45)
+
+    def test_bundle_plafonne_sans_prix_ou_vendu_au_tarif_pro(self):
+        ventes = [ligne(code, 1, 119, 100, stocke=0) for code in ("KIT", "SANS", "PAREIL")]
+        resultat = P.calculer_lignes(ventes, [prix("KIT", 113.05), prix("PAREIL", 119)], 15)
+        self.assertEqual([l["motif"] for l in resultat["lignes"]], ["plafonne", "sans_prix_pro", "sans_remise"])
+        self.assertEqual(resultat["montant"], 5)
+
+    def test_apercu_explique_uniquement_les_motifs_rencontres(self):
+        def apercu(*lignes):
+            resultat = P.calculer_lignes(lignes, [prix("KIT", 59.5), prix("PAREIL", 119)], 15)
+            with (patch.object(P, "frappe") as site,
+                  patch.object(P, "reglages", return_value={"taux": 15}),
+                  patch.object(P, "calculer", return_value=dict(resultat, liste="Technicien"))):
+                site._dict = frappe._dict
+                site.db.get_value.return_value = "Pro fictif"
+                return inspect.unwrap(P.estimer)({P.CHAMP_APPORTEUR: "PRO", "items": lignes})["note_html"]
+
+        kit = apercu(ligne("KIT", 1, 119, 100, stocke=0))
+        self.assertIn("15,000 DT", kit)
+        self.assertNotIn("main-d’œuvre", kit)
+        self.assertIn("Aucun article", apercu())
+        rien = apercu(ligne("LIV", 1, 119, 100, service=True), ligne("SANS", 1, 119, 100),
+                      ligne("PAREIL", 1, 119, 100))
+        self.assertIn("0,000 DT", rien)
+        self.assertIn("main-d’œuvre et la livraison", rien)
+        self.assertIn("1 ligne sans tarif pro", rien)
+        self.assertIn("1 ligne au tarif pro ou en dessous", rien)
 
     def test_la_quantite_compte(self):
         r = P.calculer_lignes([ligne("OSMO", 3, 3570, 3000)], [prix("OSMO", 880.6)], 15)

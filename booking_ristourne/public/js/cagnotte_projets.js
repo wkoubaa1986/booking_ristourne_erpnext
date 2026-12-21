@@ -9,8 +9,8 @@ const jour = (d) => (d ? frappe.datetime.str_to_user(String(d).slice(0, 10)) : "
 const lien = (commande) => (commande ? `<a href="/app/sales-order/${encodeURIComponent(commande)}" target="_blank">${e(commande)}</a>` : "—");
 
 const ETATS = { "Disponible": ["#2e7d32", "Versé dans la cagnotte"], "En attente": ["#b26a00", "En attente"], "Annulé": ["#8a8a8a", "Annulé"] };
-const MOTIFS = { service: "main d’œuvre ou service : rien", sans_prix_pro: "pas de prix dans sa liste : rien",
-	sans_remise: "vendu à son prix ou en dessous : rien", plafonne: "plafonné à sa remise" };
+const MOTIFS = { service: "Main-d’œuvre ou livraison exclue", sans_prix_pro: "Aucun tarif pro",
+	sans_remise: "Vendu au tarif pro ou en dessous", plafonne: "Gain limité à la remise pro" };
 
 function style() {
 	if (document.getElementById("cp-style")) return;

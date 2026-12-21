@@ -22,8 +22,8 @@ LE CIRCUIT
 DEUX JOURNAUX, RIEN D'AUTRE : « Projet Apporte » (ce qu'on a donné, de quelle commande) et « Projet Utilise »
 (où c'est appliqué). Disponible = libéré − utilisé. Aucune écriture comptable : c'est une remise commerciale.
 
-CE QUI NE DONNE RIEN : main d'œuvre, livraison et tout article non stocké ; un article sans prix dans la liste du
-pro ; un article vendu au prix du pro ou en dessous.
+La main-d’œuvre et la livraison sont exclues selon les groupes de prix_services. Les bundles sont évalués
+sur la ligne vendue, sans compter leurs composants. Sans tarif pro ou sans écart positif, le gain est nul.
 
 Fonctions PURES (testées sans base) : `commission_ligne`, `facteur_ht`, `choisir_prix`, `calculer_lignes`,
 `solde_de`, `lire_groupes`, `est_oui`, `peut_accorder_de`.
@@ -31,6 +31,7 @@ Fonctions PURES (testées sans base) : `commission_ligne`, `facteur_ht`, `choisi
 from __future__ import annotations
 
 import json
+from collections import Counter
 from html import escape
 
 import frappe
@@ -144,7 +145,7 @@ def choisir_prix(prix, article, modele, unite, unite_stock, facteur, jour):
 def calculer_lignes(lignes, prix, taux, jour=None) -> dict:
     """Le détail et le total de la commission sur des lignes de commande ou de bon de livraison. PURE.
 
-    `lignes` : {item_code, item_name, modele, stocke, tva, qty, uom, stock_uom, conversion_factor, amount,
+    `lignes` : {item_code, item_name, modele, service, tva, qty, uom, stock_uom, conversion_factor, amount,
     net_amount, distributed_discount_amount}. Rend {montant, ht, lignes:[{article, nom, qte, ht, prix_pro_ht, commission,
     motif}]} ; `motif` dit pourquoi une ligne est plafonnée ou ne donne rien."""
     out, total, ht_total = [], 0.0, 0.0
@@ -155,7 +156,7 @@ def calculer_lignes(lignes, prix, taux, jour=None) -> dict:
         ht_total += ht
         ligne = {"article": l.get("item_code"), "nom": l.get("item_name") or l.get("item_code"), "qte": qte,
                  "ht": _r(ht), "prix_pro_ht": None, "commission": 0.0, "motif": ""}
-        if not cint(l.get("stocke")):
+        if l.get("service"):
             ligne["motif"] = "service"
         else:
             unitaire = choisir_prix(prix, l.get("item_code"), l.get("modele"), l.get("uom"), l.get("stock_uom"),
@@ -266,7 +267,7 @@ def _fiches_articles(codes) -> dict:
     codes = sorted({c for c in codes if c})
     if not codes:
         return {}
-    rows = frappe.db.sql("SELECT name, variant_of, is_stock_item FROM `tabItem` WHERE name IN %(codes)s",
+    rows = frappe.db.sql("SELECT name, variant_of, item_group FROM `tabItem` WHERE name IN %(codes)s",
                          {"codes": tuple(codes)}, as_dict=True)
     return {r["name"]: r for r in rows}
 
@@ -289,15 +290,21 @@ def _tva_des_articles(codes) -> dict:
 
 def _preparer(lignes) -> tuple:
     """Complète des lignes (commande ou BL) par ce que dit la fiche article ; rend (lignes, codes à chercher)."""
+    from customization_app import prix_services
+
     fiches = _fiches_articles([l.get("item_code") for l in lignes])
+    groupes = prix_services.groupes_services() if fiches else set()
     tva = _tva_des_articles(list(fiches) + [f.get("variant_of") for f in fiches.values()])
     out, codes = [], set()
     for l in lignes:
-        fiche = fiches.get(l.get("item_code")) or {}
-        taux = tva.get(l.get("item_code"), tva.get(fiche.get("variant_of")))
-        ligne = dict(l, modele=fiche.get("variant_of"), stocke=cint(fiche.get("is_stock_item")), tva=taux)
+        code = l.get("item_code")
+        fiche = fiches.get(code) or {}
+        modele = fiche.get("variant_of")
+        # Même périmètre que prix_services.est_service, avec les fiches lues en une requête.
+        service = fiche.get("item_group") in groupes and code not in prix_services.HORS_REGLE
+        ligne = dict(l, modele=modele, service=service, tva=tva.get(code, tva.get(modele)))
         out.append(ligne)
-        codes.update([l.get("item_code"), fiche.get("variant_of")])
+        codes.update([code, modele])
     return out, codes
 
 
@@ -756,22 +763,26 @@ def estimer(doc) -> dict:
     taux = flt(doc.get(CHAMP_TAUX)) or conf["taux"]
     resultat = calculer(apporteur, doc.get("items") or [], taux, doc.get("transaction_date"))
     nom = frappe.db.get_value("Customer", apporteur, "customer_name") or apporteur
-    plafonnees = sum(1 for l in resultat["lignes"] if l["motif"] == "plafonne")
-    sans = sum(1 for l in resultat["lignes"] if l["motif"] in ("sans_remise", "sans_prix_pro"))
+    motifs = Counter(l["motif"] for l in resultat["lignes"])
     precisions = []
-    if plafonnees:
-        precisions.append("%d article(s) plafonné(s) à sa remise" % plafonnees)
-    if sans:
-        precisions.append("%d article(s) sans remise pro : rien" % sans)
-    precisions.append("main d'œuvre et livraison : rien")
+    if not resultat["lignes"]:
+        precisions.append("Aucun article à calculer pour le moment.")
+    if motifs["service"]:
+        precisions.append("La main-d’œuvre et la livraison sont exclues.")
+    for motif, raison in (("sans_prix_pro", "sans tarif pro"), ("sans_remise", "au tarif pro ou en dessous"),
+                          ("plafonne", "avec un gain limité à la remise pro")):
+        nombre = motifs[motif]
+        if nombre:
+            precisions.append("%d ligne%s %s." % (nombre, "s" if nombre > 1 else "", raison))
+    detail = "<br><span style='color:#666'>%s</span>" % escape(" ".join(precisions)) if precisions else ""
     resultat["taux"] = taux
     resultat["note_html"] = (
         "<div style='border:1px solid #eee;border-left:4px solid #1565c0;padding:10px 12px;border-radius:6px;"
         "background:#fafafa;'><div style='font-weight:600;color:#1565c0;margin-bottom:4px;'>Projet apporté par %s</div>"
         "<div style='font-size:13px;line-height:1.6;'>Il gagnera environ <b>%s</b> (%s %% du hors taxe, liste « %s »), "
-        "dans sa cagnotte Projets, une fois la commande livrée et payée.<br><span style='color:#666'>%s.</span></div></div>"
+        "dans sa cagnotte Projets, une fois la commande livrée et payée.%s</div></div>"
         % (escape(nom), escape(_dt(resultat["montant"])), "%g" % taux, escape(resultat["liste"] or "—"),
-           escape(" · ".join(precisions)).capitalize()))
+           detail))
     return resultat
 
 
