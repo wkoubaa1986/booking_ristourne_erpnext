@@ -119,7 +119,7 @@ class TestFichePaiements(TestCase):
         result = fp.situation("jeton-A")
         self.allowed.assert_called_once_with(self.client)
         self.ristourne.assert_called_once_with(self.client)
-        self.assertEqual(set(result), {"mis_a_jour", "devise", "client", "groupe", "plafond", "conditions", "dette", "livraisons", "ristourne"})
+        self.assertEqual(set(result), {"mis_a_jour", "devise", "client", "groupe", "plafond", "conditions", "dette", "livraisons", "commandes", "ristourne"})
         self.assertEqual(result["client"], {"nom": "Client exemple"})
         self.assertEqual(set(result["plafond"]), {"montant", "dette_livree", "disponible", "taux_utilisation", "etat", "atteint", "depasse"})
         self.assertEqual(set(result["conditions"]), {"jours_sans_papier", "jours_banque", "accord_personnalise", "valable_jusqu_au", "depart", "especes", "profil", "libelle_profil", "type_profil", "depart_delai", "delais_tranches"})

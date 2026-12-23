@@ -307,6 +307,18 @@
     .payment-state.banque { background:#e4f5ea; color:#17603a; }
     .payment-state.chez_nous { background:#fff3d6; color:#7a4a00; }
     .payment-state.impaye { background:#fde8e5; color:#8f2d22; }
+    .payment-docs { display:block; margin-top:5px; color:#536575; font-size:12.5px; }
+    .payment-docs span { display:block; }
+    .payment-docs b { color:#22384b; white-space:nowrap; }
+    .payment-recap { margin-top:18px; border:1px solid #c9d8e6; border-radius:10px; padding:12px 14px; background:#f7fafc; }
+    .payment-recap h4 { margin:0 0 8px; font-size:15px; color:#16354f; }
+    .recap-row { display:flex; justify-content:space-between; align-items:baseline; gap:12px; padding:6px 0; }
+    .recap-row > span:last-child { white-space:nowrap; font-variant-numeric:tabular-nums; font-weight:700; }
+    .recap-row.detail { padding:1px 0 3px 14px; font-size:13px; color:#536575; }
+    .recap-row.detail > span:last-child { font-weight:400; }
+    .recap-row.subtotal { border-top:1px solid #c9d8e6; margin-top:4px; }
+    .recap-row.total { border-top:2px solid #33475b; margin-top:6px; padding-top:10px; font-size:16px; font-weight:700; color:#16354f; }
+    .order-total td { font-weight:700; background:#f4f7fa; }
     .rebate-amount { font-size:29px; font-weight:700; color:#16354f; margin:8px 0 12px; }
     .rebate-amount span { display:block; font-size:14px; font-weight:400; margin-bottom:5px; }
     #info-content { text-align:left; }
@@ -760,7 +772,7 @@ function renderAccountSituation(situation) {
   document.getElementById('compte-resume-contenu').innerHTML = content;
   document.getElementById('compte-actualisation').textContent = situation.mis_a_jour ? 'Mis à jour le ' + accountDate(situation.mis_a_jour, true) : 'Situation actualisée';
   renderAccountConditions(situation.conditions);
-  renderAccountDeliveries(debt, situation.livraisons || []);
+  renderAccountDeliveries(debt, situation.livraisons || [], situation.commandes || []);
   renderAccountRebate(situation.ristourne);
 }
 function renderAccountConditions(conditions) {
@@ -798,7 +810,7 @@ function accountDeliverySchedule(delivery) {
     return `<div class="delivery-installment"><strong>${index === 2 ? 'Solde' : '1/3'} · ${accountDate(deadline.limite)}</strong>${delivery.echeances_fiables && accountNumber(deadline.montant_initial) !== null ? `<div>Montant prévu : ${esc(accountMoney(deadline.montant_initial))}</div>` : ''}<div>Reste à régler : ${restant === null ? 'À vérifier' : esc(accountMoney(restant))}</div><span class="${deadline.etat === 'hors' ? 'late' : 'account-muted'}">${esc(labels[deadline.etat] || 'À vérifier')}</span></div>`;
   }).join('');
 }
-function renderAccountDeliveries(debt, deliveries) {
+function renderAccountDeliveries(debt, deliveries, orders = []) {
   let html = '<h3>Mes livraisons à régler</h3><p class="account-muted">Soldes restant à régler, après les paiements reconnus. Les échéances suivent les conditions applicables à chaque livraison.</p>';
   if (deliveries.length) {
     html += '<table class="delivery-table"><thead><tr><th scope="col">Bon de livraison</th><th scope="col">Solde à régler</th><th scope="col">Échéances</th><th scope="col">Situation</th></tr></thead><tbody>';
@@ -811,9 +823,56 @@ function renderAccountDeliveries(debt, deliveries) {
   } else {
     html += accountNumber(debt.livree) === 0 ? '<p>Aucune dette livrée à régler actuellement.</p>' : '<p class="account-notice">Le détail de votre dette livrée est à vérifier avec votre interlocuteur habituel.</p>';
   }
+  html += accountOrdersToPay(orders, debt);
   if (accountNumber(debt.non_livree) > 0) html += `<p class="account-muted">Commandes non livrées : <strong>${esc(accountMoney(debt.non_livree))}</strong>. Elles ne consomment pas votre plafond.</p>`;
   if (accountNumber(debt.en_verification) > 0) html += `<p class="account-notice">Montant en vérification : <strong>${esc(accountMoney(debt.en_verification))}</strong>. Ce montant est présenté séparément, dans l’attente de sa vérification.</p>`;
   document.getElementById('compte-livraisons').innerHTML = html;
+}
+/* Pour chaque commande encore due : son total, ce qui est déjà réglé, ce qui reste ; puis le total de la dette. */
+function accountOrdersToPay(orders, debt) {
+  if (!Array.isArray(orders) || !orders.length) return '';
+  const sum = key => orders.reduce((total, order) => total + (accountNumber(order[key]) || 0), 0);
+  let html = '<h4 style="margin:18px 0 0">Détail par commande</h4><table class="delivery-table"><thead><tr><th scope="col">Commande</th><th scope="col">Total de la commande</th><th scope="col">Déjà réglé</th><th scope="col">Reste à payer</th></tr></thead><tbody>';
+  html += orders.map(order => `<tr><td data-label="Commande"><div><strong>${esc(order.commande)}</strong><small>du ${accountDate(order.date)}</small></div></td>` +
+    `<td data-label="Total de la commande"><div>${esc(accountMoney(order.total))}</div></td>` +
+    `<td data-label="Déjà réglé"><div>${esc(accountMoney(order.regle))}</div></td>` +
+    `<td data-label="Reste à payer"><div><strong>${esc(accountMoney(order.reste))}</strong></div></td></tr>`).join('');
+  html += `<tr class="order-total"><td data-label="Total"><div>Total (${orders.length} commande${orders.length > 1 ? 's' : ''})</div></td>` +
+    `<td data-label="Total des commandes"><div>${esc(accountMoney(sum('total')))}</div></td>` +
+    `<td data-label="Déjà réglé"><div>${esc(accountMoney(sum('regle')))}</div></td>` +
+    `<td data-label="Reste à payer"><div>${esc(accountMoney(sum('reste')))}</div></td></tr></tbody></table>`;
+  const total = accountNumber(debt && debt.total);
+  // Une part de la dette peut n'être rattachée à aucune commande : le total de la dette reste celui du compte.
+  if (total !== null && Math.abs(total - sum('reste')) > 0.001) html += `<p class="account-muted">Total de votre dette, tout compris : <strong>${esc(accountMoney(total))}</strong>.</p>`;
+  return html;
+}
+/* À quoi un paiement a servi : le numéro imprimé de la facture (ou la commande) et la part du paiement posée dessus. */
+function paymentDocuments(payment) {
+  const documents = Array.isArray(payment.documents) ? payment.documents : [];
+  const lines = documents.map(document => {
+    const name = document.type === 'facture' ? (document.numero || 'Facture du ' + accountDate(document.date)) : 'Commande ' + (document.numero || '');
+    return `<span>→ ${esc(name)} : <b>${esc(accountMoney(document.montant))}</b></span>`;
+  });
+  if (accountNumber(payment.non_affecte) > 0) lines.push(`<span>→ En avance, pas encore affecté : <b>${esc(accountMoney(payment.non_affecte))}</b></span>`);
+  if (accountNumber(payment.reste) > 0) lines.push(`<span>→ Reste à régulariser : <b>${esc(accountMoney(payment.reste))}</b></span>`);
+  return lines.length ? '<span class="payment-docs">' + lines.join('') + '</span>' : '';
+}
+/* Récapitulatif : commandes − règlements de la période, ce qui vient d'avant, et la dette d'aujourd'hui. */
+function paymentRecap(recap) {
+  if (!recap || !Array.isArray(recap.lignes) || !recap.lignes.length) return '';
+  const signed = (sign, value) => {
+    const number = accountNumber(value) || 0;
+    if (sign === '=') return (number < 0 ? '− ' : '') + accountMoney(Math.abs(number));
+    return (sign === '-' ? '− ' : '+ ') + accountMoney(Math.abs(number));
+  };
+  let html = `<div class="payment-recap"><h4>Récapitulatif depuis le ${accountDate(recap.depuis)}</h4>`;
+  recap.lignes.forEach(line => {
+    html += `<div class="recap-row${line.signe === '=' ? ' subtotal' : ''}"><span>${esc(line.libelle)}</span><span>${esc(signed(line.signe, line.montant))}</span></div>`;
+    (line.details || []).forEach(detail => { html += `<div class="recap-row detail"><span>${esc(detail.libelle)}</span><span>${esc(accountMoney(detail.montant))}</span></div>`; });
+  });
+  html += `<div class="recap-row total"><span>Reste à payer aujourd’hui</span><span>${esc(accountMoney(recap.reste))}</span></div>`;
+  if (accountNumber(recap.avoir_disponible) > 0) html += `<p class="account-notice" style="margin-bottom:0">Avoir disponible, utilisable sur une prochaine commande : <strong>${esc(accountMoney(recap.avoir_disponible))}</strong>.</p>`;
+  return html + '</div>';
 }
 /* Historique des paiements : chargé à la première ouverture de la section, puis à chaque « Actualiser ». */
 async function loadPaymentHistory(token) {
@@ -846,7 +905,7 @@ function renderPaymentHistory(history) {
   const payments = history.paiements, totals = history.totaux || {};
   let html = `<p class="account-muted">Vos règlements enregistrés depuis le ${accountDate(history.depuis)}. Un chèque ou une traite encore chez nous n’est pas encore déposé à la banque.</p>`;
   if (!payments.length) {
-    document.getElementById('compte-paiements-contenu').innerHTML = html + '<p>Aucun paiement enregistré sur cette période.</p>';
+    document.getElementById('compte-paiements-contenu').innerHTML = html + '<p>Aucun paiement enregistré sur cette période.</p>' + paymentRecap(history.recapitulatif);
     return;
   }
   if (accountNumber(totals.chez_nous) > 0) {
@@ -859,14 +918,14 @@ function renderPaymentHistory(history) {
     const details = [];
     if (payment.reference) details.push('N° ' + esc(payment.reference));
     if (payment.echeance) details.push('Échéance : ' + accountDate(payment.echeance));
-    if (Array.isArray(payment.documents) && payment.documents.length) details.push('Pour : ' + payment.documents.map(esc).join(', '));
     const stateDate = payment.date_etat ? ' le ' + accountDate(payment.date_etat) : '';
     return `<tr><td data-label="Date"><div>${accountDate(payment.date)}</div></td>` +
-      `<td data-label="Paiement"><div><strong>${esc(payment.mode || 'Règlement')}</strong>${details.length ? '<small>' + details.join(' · ') + '</small>' : ''}</div></td>` +
+      `<td data-label="Paiement"><div><strong>${esc(payment.mode || 'Règlement')}</strong>${details.length ? '<small>' + details.join(' · ') + '</small>' : ''}${paymentDocuments(payment)}</div></td>` +
       `<td data-label="Montant"><div>${esc(accountMoney(payment.montant))}</div></td>` +
       `<td data-label="Où en est-il ?"><div><span class="payment-state${family}">${esc(payment.libelle_etat || 'Enregistré')}${stateDate}</span></div></td></tr>`;
   }).join('') + '</tbody></table>';
-  if (history.tronque) html += '<p class="account-muted">Seuls les paiements les plus récents sont affichés.</p>';
+  if (history.tronque) html += '<p class="account-muted">Seuls les paiements les plus récents sont affichés ; le récapitulatif porte sur toute la période.</p>';
+  html += paymentRecap(history.recapitulatif);
   html += `<p class="account-muted">Mis à jour le ${accountDate(history.mis_a_jour, true)}</p>`;
   document.getElementById('compte-paiements-contenu').innerHTML = html;
 }
