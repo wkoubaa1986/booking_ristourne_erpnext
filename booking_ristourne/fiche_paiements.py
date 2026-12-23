@@ -7,7 +7,7 @@ identifiants de paiement et les explications internes ne quittent pas le serveur
 from __future__ import annotations
 
 import frappe
-from frappe.utils import add_days, cint, flt, getdate, now_datetime
+from frappe.utils import add_days, add_months, cint, flt, getdate, now_datetime
 
 from booking_ristourne import catalogue_client, ristourne
 from customization_app import api, plafonds_b2b, politique_paiement
@@ -16,6 +16,31 @@ ANNONCE_SUSPENSION = (
     "Votre ristourne reste disponible et sera de nouveau utilisable dès régularisation."
 )
 ERREUR_LECTURE = "La situation de paiement est momentanément indisponible. Veuillez réessayer."
+
+# Historique des paiements (23/12/2026) : les douze derniers mois, jamais avant 2026 (les écarts d'avant ne se
+# remontent pas au client), et un nombre de lignes borné.
+HISTORIQUE_DEBUT = "2026-01-01"
+HISTORIQUE_MOIS = 12
+HISTORIQUE_MAX = 300
+# Lignes d'échéancier ou de gestion qui ne sont pas un règlement du client.
+MODES_MASQUES = ("Dette non payée", "Perte de paiement")
+MODE_RETENUE = "Retenue a la source vente"
+LIBELLES_ETAT = {
+    "banque": "Reçu à la banque",
+    "encaisse": "Encaissé à la banque",
+    "depose": "Déposé à la banque",
+    "depose_echeance": "Déposé à la banque, à échéance",
+    "chez_nous": "Chez nous, pas encore déposé à la banque",
+    "recu": "Reçu",
+    "carte": "Reçu par carte",
+    "retenue": "Retenue prise en compte",
+    "avoir": "Avoir pris en compte",
+    "impaye": "Retourné impayé par la banque",
+    "enregistre": "Enregistré",
+}
+# Ce que le client doit distinguer d'un coup d'œil : à la banque, encore chez nous, le reste.
+FAMILLES = {"banque": "banque", "encaisse": "banque", "depose": "banque", "depose_echeance": "banque",
+            "chez_nous": "chez_nous", "impaye": "impaye"}
 
 
 def _indisponible():
@@ -229,3 +254,166 @@ def situation(token=None):
             "annonce": ANNONCE_SUSPENSION if suspendue else "",
         },
     }
+
+
+# ------------------------------------------------------------------ historique des paiements
+
+
+def etat_du_paiement(mode, compte, *, banques, jour, date_piece, echeance=None, encaisse_le=None,
+                     attente_cartes=None):
+    """Où en est un règlement reçu du client : à la banque, encore chez nous, reçu en espèces… PURE.
+
+    -> (code, date utile ou None), ou None quand la ligne n'est pas un règlement à montrer (dette posée en
+    attente, perte décidée en interne, contre-remboursement non encore reversé). Le compte de dépôt de la pièce
+    fait foi : un chèque ou une traite reste sur son portefeuille tant qu'il n'est pas déposé.
+    """
+    mode = (mode or "").strip()
+    compte = compte or ""
+    if "sans provision" in compte.lower():
+        return "impaye", None
+    if mode in MODES_MASQUES or compte in politique_paiement.COMPTES_DETTE:
+        return None
+    if mode == MODE_RETENUE:
+        return "retenue", None
+    if mode == "Avoir client":
+        return "avoir", None
+    date_piece = getdate(date_piece)
+    echeance = getdate(echeance) if echeance else None
+    if politique_paiement.est_papier(mode):
+        if compte in politique_paiement.PORTEFEUILLES:
+            return "chez_nous", echeance if echeance and echeance > date_piece else None
+        if compte in banques:
+            if encaisse_le:
+                return "encaisse", getdate(encaisse_le)
+            prevue = max(date_piece, echeance or date_piece)
+            return ("depose", None) if prevue <= getdate(jour) else ("depose_echeance", prevue)
+        return "recu", None
+    if compte in banques:
+        return "banque", None
+    if (attente_cartes and compte == attente_cartes) or mode.lower().startswith("carte"):
+        return "carte", None
+    if mode == "Espèces":
+        return "recu", None
+    return "enregistre", None
+
+
+def _mode_public(mode):
+    mode = (mode or "").strip()
+    if mode.lower().startswith("traite"):
+        return "Traite"
+    if mode.lower().startswith("carte"):
+        return "Carte bancaire"
+    if mode == MODE_RETENUE:
+        return "Retenue à la source"
+    if mode == "Avoir client":
+        return "Avoir"
+    return mode or "Règlement"
+
+
+def _reference_publique(mode, reference):
+    """Le numéro du chèque ou de la traite du client (et sa banque), jamais un libellé interne.
+
+    Au dépôt, la référence reçoit « / BR:<bordereau> » ou « / RE:<référence de la banque> » : ces suites, comme
+    un numéro de colis, restent chez nous.
+    """
+    if not politique_paiement.est_papier(mode):
+        return None
+    for morceau in (reference or "").split(" / "):
+        morceau = morceau.strip()
+        bas = morceau.lower()
+        if not morceau or bas.startswith(("br:", "re:", "aramex")):
+            continue
+        for prefixe in ("traite n°", "chèque n°", "cheque n°"):
+            if bas.startswith(prefixe):
+                morceau = morceau[len(prefixe):].strip()
+        if morceau and len(morceau) <= 40 and morceau[0].isdigit() and all(c.isalnum() or c in " -." for c in morceau):
+            return morceau
+        return None
+    return None
+
+
+def _attente_cartes():
+    try:
+        from bank_retenue_sync.bank import monetique
+    except ImportError:
+        return None
+    return monetique.compte_attente()
+
+
+def _documents_regles(client, pieces):
+    """Commandes et factures DU CLIENT sur lesquelles chaque règlement est imputé."""
+    if not pieces:
+        return {}
+    lignes = frappe.get_all(
+        "Payment Entry Reference",
+        filters={"parent": ["in", pieces], "parenttype": "Payment Entry",
+                 "reference_doctype": ["in", ["Sales Order", "Sales Invoice"]]},
+        fields=["parent", "reference_doctype", "reference_name"], order_by="idx asc", limit_page_length=0,
+    )
+    permis = set()
+    for doctype in ("Sales Order", "Sales Invoice"):
+        noms = sorted({l.reference_name for l in lignes if l.reference_doctype == doctype and l.reference_name})
+        if noms:
+            permis.update((doctype, n) for n in frappe.get_all(
+                doctype, filters={"name": ["in", noms], "customer": client}, pluck="name", limit_page_length=0))
+    resultat = {}
+    for l in lignes:
+        if (l.reference_doctype, l.reference_name) in permis:
+            noms = resultat.setdefault(l.parent, [])
+            if l.reference_name not in noms:
+                noms.append(l.reference_name)
+    return resultat
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def historique(token=None):
+    """Les règlements reçus du client et où ils en sont. Lecture sans mutation ; le client vient du jeton seul."""
+    from customization_app.credit_facture import comptes_bancaires_reglement
+
+    client = catalogue_client._client_du_token(token)
+    instant = now_datetime()
+    jour = getdate(instant)
+    if not frappe.db.get_value("Customer", client, "name"):
+        frappe.throw("Accès à la fiche client désactivé.", frappe.PermissionError)
+    debut = max(getdate(HISTORIQUE_DEBUT), getdate(add_months(jour, -HISTORIQUE_MOIS)))
+    pieces = frappe.get_all(
+        "Payment Entry",
+        filters={"party_type": "Customer", "party": client, "docstatus": 1, "payment_type": "Receive",
+                 "posting_date": ["between", [debut, jour]]},
+        fields=["name", "posting_date", "mode_of_payment", "paid_to", "paid_amount", "reference_no",
+                "reference_date", "clearance_date"],
+        order_by="posting_date desc, creation desc", limit_page_length=HISTORIQUE_MAX + 1,
+    )
+    tronque = len(pieces) > HISTORIQUE_MAX
+    pieces = pieces[:HISTORIQUE_MAX]
+    banques = comptes_bancaires_reglement()
+    attente = _attente_cartes()
+    documents = _documents_regles(client, [p.name for p in pieces])
+    paiements = []
+    totaux = {"total": 0.0, "banque": 0.0, "chez_nous": 0.0, "nombre_chez_nous": 0}
+    for p in pieces:
+        etat = etat_du_paiement(p.mode_of_payment, p.paid_to, banques=banques, jour=jour, date_piece=p.posting_date,
+                                echeance=p.reference_date, encaisse_le=p.clearance_date, attente_cartes=attente)
+        if etat is None:
+            continue
+        code, date_etat = etat
+        montant = flt(p.paid_amount, 3)
+        famille = FAMILLES.get(code, "autre")
+        papier = politique_paiement.est_papier(p.mode_of_payment)
+        echeance = getdate(p.reference_date) if papier and p.reference_date else None
+        # Une liste blanche : ni le nom de la pièce, ni le compte, ni une remarque interne ne sortent.
+        paiements.append({
+            "date": _date(p.posting_date), "mode": _mode_public(p.mode_of_payment), "montant": montant,
+            "reference": _reference_publique(p.mode_of_payment, p.reference_no),
+            "echeance": _date(echeance) if echeance and echeance > getdate(p.posting_date) else None,
+            "etat": code, "libelle_etat": LIBELLES_ETAT[code], "date_etat": _date(date_etat), "famille": famille,
+            "documents": documents.get(p.name, []),
+        })
+        if code != "impaye":
+            totaux["total"] = flt(totaux["total"] + montant, 3)
+        if famille in ("banque", "chez_nous"):
+            totaux[famille] = flt(totaux[famille] + montant, 3)
+        if famille == "chez_nous":
+            totaux["nombre_chez_nous"] += 1
+    return {"mis_a_jour": str(instant), "devise": "TND", "depuis": str(debut), "tronque": tronque,
+            "paiements": paiements, "totaux": totaux}

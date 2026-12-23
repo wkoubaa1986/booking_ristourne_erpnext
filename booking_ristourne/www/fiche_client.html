@@ -296,6 +296,17 @@
     .delivery-installment strong { display:block; }
     .delivery-installment .account-muted { font-size:12px; }
     .delivery-table .late { color:#934700; font-weight:bold; }
+    .account-fold > summary { cursor:pointer; list-style:none; display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:40px; }
+    .account-fold > summary::-webkit-details-marker { display:none; }
+    .account-fold > summary h3 { margin:0; }
+    .account-fold > summary::after { content:'Afficher'; flex:none; border:1px solid #acc6df; border-radius:8px; padding:8px 12px; color:#15558b; font-weight:700; font-size:14px; }
+    .account-fold[open] > summary::after { content:'Masquer'; }
+    .account-fold[open] > summary { margin-bottom:10px; }
+    #compte-paiements td[data-label="Montant"] > div { white-space:nowrap; }
+    .payment-state { display:inline-block; padding:3px 9px; border-radius:999px; font-size:12px; font-weight:700; line-height:1.5; background:#eef2f6; color:#33475b; }
+    .payment-state.banque { background:#e4f5ea; color:#17603a; }
+    .payment-state.chez_nous { background:#fff3d6; color:#7a4a00; }
+    .payment-state.impaye { background:#fde8e5; color:#8f2d22; }
     .rebate-amount { font-size:29px; font-weight:700; color:#16354f; margin:8px 0 12px; }
     .rebate-amount span { display:block; font-size:14px; font-weight:400; margin-bottom:5px; }
     #info-content { text-align:left; }
@@ -464,6 +475,10 @@
   </section>
     <div id="compte-conditions" class="account-box"><h3>Mes conditions de paiement</h3><p class="account-muted">Chargement…</p></div>
     <div id="compte-livraisons" class="account-box"><h3>Mes livraisons à régler</h3><p class="account-muted">Chargement…</p></div>
+    <details id="compte-paiements" class="account-box account-fold">
+      <summary><h3>Historique de mes paiements</h3></summary>
+      <div id="compte-paiements-contenu" aria-live="polite"><p class="account-muted">Chargement…</p></div>
+    </details>
   </section>
   <section id="tab-catalogue" class="tab-content" role="tabpanel" aria-labelledby="nav-catalogue" tabindex="0" hidden>
   <div id="catalogue">
@@ -555,13 +570,14 @@
 
 <script>
 /* ---------- INIT / AUTH ---------- */
-const CLIENT_SESSION = { token:null, expired:false, accountRequest:0, infoRequest:0 };
+const CLIENT_SESSION = { token:null, expired:false, accountRequest:0, infoRequest:0, paymentsRequest:0, paymentsLoaded:false };
 
 function expireClientSession() {
   if (CLIENT_SESSION.expired) return;
   CLIENT_SESSION.expired = true;
   CLIENT_SESSION.accountRequest++;
   CLIENT_SESSION.infoRequest++;
+  CLIENT_SESSION.paymentsRequest++;
   PURCHASES.request++;
   PROJECTS.request++;
   document.querySelector('.container').innerHTML = '<p>Votre session a expiré. <a href="/client_login">Veuillez vous reconnecter.</a></p>';
@@ -581,6 +597,9 @@ document.addEventListener('DOMContentLoaded', () => {
   CLIENT_SESSION.token = token;
   if (!token) { expireClientSession(); return; }
   document.getElementById('compte-actualiser').addEventListener('click', () => refreshAccount(token));
+  document.getElementById('compte-paiements').addEventListener('toggle', event => {
+    if (event.target.open && !CLIENT_SESSION.paymentsLoaded) loadPaymentHistory(token);
+  });
 
   fetch(`/api/method/booking_ristourne.ristourne.check_token_validity?token=${encodeURIComponent(token)}`)
     .then(r => r.json())
@@ -667,6 +686,8 @@ function accountMetric(label, value) {
 function refreshAccount(token) {
   loadAccountSituation(token);
   loadInfoMessage(token);
+  CLIENT_SESSION.paymentsLoaded = false;
+  if (document.getElementById('compte-paiements').open) loadPaymentHistory(token);
 }
 function accountUnavailable() {
   document.getElementById('client-categorie').hidden = true;
@@ -793,6 +814,61 @@ function renderAccountDeliveries(debt, deliveries) {
   if (accountNumber(debt.non_livree) > 0) html += `<p class="account-muted">Commandes non livrées : <strong>${esc(accountMoney(debt.non_livree))}</strong>. Elles ne consomment pas votre plafond.</p>`;
   if (accountNumber(debt.en_verification) > 0) html += `<p class="account-notice">Montant en vérification : <strong>${esc(accountMoney(debt.en_verification))}</strong>. Ce montant est présenté séparément, dans l’attente de sa vérification.</p>`;
   document.getElementById('compte-livraisons').innerHTML = html;
+}
+/* Historique des paiements : chargé à la première ouverture de la section, puis à chaque « Actualiser ». */
+async function loadPaymentHistory(token) {
+  const requestId = ++CLIENT_SESSION.paymentsRequest;
+  const current = () => sessionIsCurrent(token) && requestId === CLIENT_SESSION.paymentsRequest;
+  const box = document.getElementById('compte-paiements-contenu');
+  box.innerHTML = '<p class="account-muted">Chargement de vos paiements…</p>';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch('/api/method/booking_ristourne.fiche_paiements.historique', {
+      method:'POST', credentials:'same-origin', signal:controller.signal,
+      headers:{'Content-Type':'application/x-www-form-urlencoded', 'X-Frappe-CSRF-Token':CSRF_TOKEN},
+      body:new URLSearchParams({token}).toString()
+    });
+    const data = await response.json();
+    if (!current()) return;
+    if (authenticationFailure(response, data)) { expireClientSession(); return; }
+    if (!response.ok || !data.message || !Array.isArray(data.message.paiements)) throw new Error('Historique indisponible');
+    renderPaymentHistory(data.message);
+    CLIENT_SESSION.paymentsLoaded = true;
+  } catch (error) {
+    if (!current()) return;
+    box.innerHTML = '<p class="account-error">L’historique de vos paiements est momentanément indisponible. Utilisez « Actualiser » pour réessayer.</p>';
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+function renderPaymentHistory(history) {
+  const payments = history.paiements, totals = history.totaux || {};
+  let html = `<p class="account-muted">Vos règlements enregistrés depuis le ${accountDate(history.depuis)}. Un chèque ou une traite encore chez nous n’est pas encore déposé à la banque.</p>`;
+  if (!payments.length) {
+    document.getElementById('compte-paiements-contenu').innerHTML = html + '<p>Aucun paiement enregistré sur cette période.</p>';
+    return;
+  }
+  if (accountNumber(totals.chez_nous) > 0) {
+    const count = Number(totals.nombre_chez_nous) || 0;
+    html += `<p class="account-notice">Encore chez nous, pas encore déposé à la banque : <strong>${esc(accountMoney(totals.chez_nous))}</strong>${count ? ` (${count} chèque${count > 1 ? 's' : ''} ou traite${count > 1 ? 's' : ''})` : ''}.</p>`;
+  }
+  html += '<table class="delivery-table"><thead><tr><th scope="col">Date</th><th scope="col">Paiement</th><th scope="col">Montant</th><th scope="col">Où en est-il ?</th></tr></thead><tbody>';
+  html += payments.map(payment => {
+    const family = ['banque', 'chez_nous', 'impaye'].includes(payment.famille) ? ' ' + payment.famille : '';
+    const details = [];
+    if (payment.reference) details.push('N° ' + esc(payment.reference));
+    if (payment.echeance) details.push('Échéance : ' + accountDate(payment.echeance));
+    if (Array.isArray(payment.documents) && payment.documents.length) details.push('Pour : ' + payment.documents.map(esc).join(', '));
+    const stateDate = payment.date_etat ? ' le ' + accountDate(payment.date_etat) : '';
+    return `<tr><td data-label="Date"><div>${accountDate(payment.date)}</div></td>` +
+      `<td data-label="Paiement"><div><strong>${esc(payment.mode || 'Règlement')}</strong>${details.length ? '<small>' + details.join(' · ') + '</small>' : ''}</div></td>` +
+      `<td data-label="Montant"><div>${esc(accountMoney(payment.montant))}</div></td>` +
+      `<td data-label="Où en est-il ?"><div><span class="payment-state${family}">${esc(payment.libelle_etat || 'Enregistré')}${stateDate}</span></div></td></tr>`;
+  }).join('') + '</tbody></table>';
+  if (history.tronque) html += '<p class="account-muted">Seuls les paiements les plus récents sont affichés.</p>';
+  html += `<p class="account-muted">Mis à jour le ${accountDate(history.mis_a_jour, true)}</p>`;
+  document.getElementById('compte-paiements-contenu').innerHTML = html;
 }
 /* Accueil : « Bonjour » le jour, « Bonsoir » à partir de 18 h (heure du téléphone du client). */
 function setGreeting(name) {
