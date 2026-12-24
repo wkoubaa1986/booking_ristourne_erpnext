@@ -191,25 +191,56 @@ def _livraisons(client, groupe, ventilation, regles):
     return _regrouper_bl(resultat)
 
 
-def _commandes_a_regler(client, ventilation):
-    """Par commande encore due : son total, ce qui est déjà réglé, ce qui reste. Les commandes du client seules."""
+def _restes_par_commande(ventilation):
+    """{commande: ce qui reste à payer dessus} d'après la dette de « Mon compte ». PURE."""
     restes = {}
-    for ligne in ventilation.get("commandes") or []:
+    for ligne in (ventilation or {}).get("commandes") or []:
         reste = flt(flt(ligne.get("livree")) + flt(ligne.get("non_livree")) + flt(ligne.get("a_rapprocher")), 3)
         if ligne.get("commande") and reste > .001:
             restes[ligne["commande"]] = flt(restes.get(ligne["commande"], 0.0) + reste, 3)
+    return restes
+
+
+def _factures_des_commandes(client, commandes):
+    """{commande: [{nom, numero, date, total}]} : les factures validées DU CLIENT qui portent chaque commande, la plus
+    ancienne d'abord. Une commande due est le plus souvent déjà facturée (facture du mois) : on le dit au client."""
+    commandes = sorted({c for c in commandes or [] if c})
+    if not commandes:
+        return {}
+    rows = frappe.db.sql(
+        """SELECT DISTINCT sii.sales_order AS commande, si.name AS nom, si.custom_numero_facture AS numero,
+                  si.posting_date AS jour, si.grand_total AS total
+           FROM `tabSales Invoice Item` sii JOIN `tabSales Invoice` si ON si.name = sii.parent
+           WHERE si.docstatus = 1 AND si.is_return = 0 AND si.customer = %(client)s AND sii.sales_order IN %(commandes)s
+           ORDER BY si.posting_date ASC, si.name ASC""",
+        {"client": client, "commandes": tuple(commandes)}, as_dict=True)
+    resultat = {}
+    for r in rows:
+        resultat.setdefault(r.get("commande"), []).append({
+            "nom": r.get("nom"), "numero": numero_facture_public(r.get("numero"), r.get("jour")),
+            "date": _date(r.get("jour")), "total": flt(r.get("total"), 3)})
+    return resultat
+
+
+def _commandes_a_regler(client, ventilation):
+    """Par commande encore due : son total, ce qui est déjà réglé, ce qui reste, et la facture qui la porte.
+    Les commandes du client seules."""
+    restes = _restes_par_commande(ventilation)
     if not restes:
         return []
     fiches = frappe.get_all(
         "Sales Order", filters={"name": ["in", sorted(restes)], "customer": client, "docstatus": 1},
         fields=["name", "transaction_date", "grand_total"], limit_page_length=0,
     )
+    factures = _factures_des_commandes(client, [fiche["name"] for fiche in fiches])
     lignes = []
     for fiche in fiches:
         total, reste = flt(fiche.get("grand_total"), 3), restes[fiche["name"]]
         # Un reste supérieur au total (frais ajoutés après coup) ne doit pas afficher un « réglé » négatif.
         lignes.append({"commande": fiche["name"], "date": _date(fiche.get("transaction_date")), "total": total,
-                       "regle": flt(max(total - reste, 0.0), 3), "reste": reste})
+                       "regle": flt(max(total - reste, 0.0), 3), "reste": reste,
+                       # Ni le nom interne de la pièce ni son total : le numéro imprimé et la date.
+                       "factures": [{"numero": f["numero"], "date": f["date"]} for f in factures.get(fiche["name"], [])]})
     return sorted(lignes, key=lambda l: (l["date"] or "", l["commande"]))
 
 
@@ -473,11 +504,14 @@ def nature_du_reglement(mode, compte):
 def recapituler(*, debut, reste, commandes, nombre_commandes, livre, nombre_livraisons, paiements, chez_nous=0.0,
                 retenues=0.0, avoirs=0.0, transporteur=0.0, regularisations=0.0, non_affecte=0.0,
                 avoir_disponible=0.0):
-    """Pourquoi le client doit ce qu'il doit : commandes − règlements de la période, puis ce qui vient d'avant. PURE.
+    """Pourquoi le client doit ce qu'il doit, dans l'ordre du temps : ce qu'il devait au début de la période, ses
+    commandes, ses règlements, puis ce qui reste. PURE.
 
-    `reste` est la dette affichée dans « Mon compte » : le récapitulatif y aboutit toujours. Ce qui ne vient pas
-    de la période (commandes d'avant encore dues, ou avance déjà versée) apparaît sur sa propre ligne, jamais
-    fondu dans un autre chiffre.
+    `reste` est la dette affichée dans « Mon compte » : les lignes « + » et « − » y aboutissent toujours. Ce qui vient
+    d'avant la période (commandes encore dues, ou avance déjà versée) ouvre le récapitulatif sur sa propre ligne.
+    Un paiement pas encore posé sur une facture n'a rien réglé : il sort de la ligne des paiements (détail « dont en
+    avance ») et revient dans `non_affecte`, que la page annonce sous le total — plus de ligne « + » qui se lisait
+    comme une dette (24/12/2026, SCPS.Tn : « je ne l'ai pas compris »).
     """
     jour = getdate(debut).strftime("%d/%m/%Y")
     reste, commandes, non_affecte = flt(reste, 3), flt(commandes, 3), flt(non_affecte, 3)
@@ -488,11 +522,18 @@ def recapituler(*, debut, reste, commandes, nombre_commandes, livre, nombre_livr
     if SEUIL_RECAP < abs(avant) <= SEUIL_ARRONDI:
         # L'arrondi rejoint les régularisations : la somme aboutit toujours à la dette affichée.
         regularisations, ecart, avant = flt(regularisations - avant, 3), reste, 0.0
-    lignes = [{"code": "commandes", "signe": "+", "montant": commandes,
-               "libelle": "Commandes validées ({})".format(cint(nombre_commandes)),
-               "details": [{"libelle": "Livré sur la période, TTC ({} bon{} de livraison)".format(
-                   cint(nombre_livraisons), "s" if cint(nombre_livraisons) > 1 else ""), "montant": flt(livre, 3)}]}]
-    for code, libelle, montant in (("paiements", "Paiements reçus", autres[0]),
+    lignes = []
+    if abs(avant) > SEUIL_RECAP:
+        lignes.append({"code": "avant" if avant > 0 else "avance", "signe": "+" if avant > 0 else "-",
+                       "montant": abs(avant), "details": [],
+                       "libelle": ("Vous deviez encore au {} (commandes d’avant)" if avant > 0
+                                   else "Avance déjà versée avant le {}").format(jour)})
+    lignes.append({"code": "commandes", "signe": "+", "montant": commandes,
+                   "libelle": "Commandes validées depuis le {} ({})".format(jour, cint(nombre_commandes)),
+                   "details": [{"libelle": "Livré sur la période, TTC ({} bon{} de livraison)".format(
+                       cint(nombre_livraisons), "s" if cint(nombre_livraisons) > 1 else ""), "montant": flt(livre, 3)}]})
+    poses = flt(autres[0] - non_affecte, 3) if non_affecte > SEUIL_RECAP else autres[0]
+    for code, libelle, montant in (("paiements", "Paiements reçus", poses),
                                    ("retenues", "Retenues à la source", autres[1]),
                                    ("avoirs", "Avoirs utilisés", autres[2]),
                                    ("transporteur", "Contre-remboursement (payé au livreur)", autres[3]),
@@ -502,34 +543,39 @@ def recapituler(*, debut, reste, commandes, nombre_commandes, livre, nombre_livr
         # Une régularisation peut jouer dans les deux sens ; les autres lignes se déduisent toujours.
         ligne = {"code": code, "signe": "-" if montant >= 0 else "+", "libelle": libelle, "montant": abs(montant),
                  "details": []}
+        if code == "paiements" and non_affecte > SEUIL_RECAP:
+            ligne["libelle"] = "Paiements reçus, posés sur vos factures"
+            ligne["details"].append({"libelle": "Versé en tout", "montant": autres[0]})
+            ligne["details"].append({"libelle": "dont en avance, pas encore posé sur une facture", "montant": non_affecte})
         if code == "paiements" and flt(chez_nous, 3) > SEUIL_RECAP:
             ligne["details"].append({"libelle": "dont encore chez nous, pas encore déposé à la banque",
                                      "montant": flt(chez_nous, 3)})
         lignes.append(ligne)
-    if non_affecte > SEUIL_RECAP:
-        # Payé mais pas encore posé sur une facture : un crédit du client, que la dette affichée ne déduit pas.
-        lignes.append({"code": "non_affecte", "signe": "+", "montant": non_affecte, "details": [],
-                       "libelle": "Payé en avance, pas encore affecté à une facture"})
-    if abs(avant) > SEUIL_RECAP:
-        lignes.append({"code": "ecart", "signe": "=", "montant": ecart, "details": [],
-                       "libelle": "Écart de la période (commandes − règlements)"})
-        lignes.append({"code": "avant" if avant > 0 else "avance", "signe": "+" if avant > 0 else "-",
-                       "montant": abs(avant), "details": [],
-                       "libelle": ("Reste dû sur vos commandes d’avant le {}" if avant > 0
-                                   else "Avance déjà versée avant le {}").format(jour)})
     return {"depuis": str(getdate(debut)), "lignes": lignes, "ecart": ecart, "avant": avant, "reste": reste,
+            # Payé mais pas encore posé sur une facture : au crédit du client, que la dette affichée ne déduit pas.
+            "non_affecte": non_affecte if non_affecte > SEUIL_RECAP else 0.0,
             "avoir_disponible": flt(max(flt(avoir_disponible), 0.0), 3)}
 
 
-def _recapitulatif(client, debut, jour, restants, soldees):
+def _dette_lisible(client):
+    """La dette de « Mon compte », ou None quand elle n'est pas lisible (lecture lente : une seule fois par appel)."""
+    try:
+        ventilation = _ventilation_client(client)
+        flt(ventilation["total"])
+        return ventilation
+    except Exception:
+        return None
+
+
+def _recapitulatif(client, debut, jour, restants, soldees, ventilation=None):
     """Les sommes de TOUTE la période (la liste affichée, elle, est bornée). None si la dette n'est pas lisible."""
     from customization_app import avoir_client
 
-    try:
-        reste = flt(_ventilation_client(client)["total"], 3)
-    except Exception:
+    ventilation = ventilation or _dette_lisible(client)
+    if not ventilation:
         # Sans dette fiable, pas de récapitulatif : mieux vaut rien qu'un total qui n'aboutit pas.
         return None
+    reste = flt(ventilation["total"], 3)
     commandes = frappe.db.sql(
         """SELECT COUNT(*) AS nombre, COALESCE(SUM(grand_total), 0) AS montant FROM `tabSales Order`
            WHERE customer = %s AND docstatus = 1 AND transaction_date BETWEEN %s AND %s""",
@@ -577,6 +623,147 @@ def _recapitulatif(client, debut, jour, restants, soldees):
         avoirs=flt(sommes["avoir"] + flt(avoirs[0][0] if avoirs else 0), 3), transporteur=sommes["transporteur"],
         regularisations=sommes["perte"], non_affecte=non_affecte,
         avoir_disponible=avoir_client.credit_utilisable(client))
+
+
+# ------------------------------------------------------------------ par facture : ses règlements
+
+DOCUMENTS_MAX = 200
+SEUIL_MIETTE = .05
+LIBELLE_IMPAYE = "Chèque retourné impayé"
+
+
+def regrouper_par_document(documents, lignes, restes, *, restants=None, soldees=()):
+    """Chaque facture (ou commande pas encore facturée) avec les règlements posés dessus. PURE.
+
+    `documents` : {clé: {type, numero, date, total, commandes: [commande, …]}} ;
+    `lignes` : les parts de règlement {cle, piece, date, mode, compte, reference, montant, total_piece, commande} ;
+    `restes` : {commande: reste à payer} d'après « Mon compte » — le reste d'une facture est celui de ses commandes,
+    jamais une soustraction faite ici (timbres regroupés, anciens centimes).
+    La part mise en « dette » n'est pas un règlement : c'est justement ce qui reste. Une perte reconnue ou un arrondi
+    passe en « régularisation ». Un chèque retourné impayé ne compte que pour ce qui a été régularisé depuis.
+    """
+    restants = restants or {}
+    sortie = {cle: dict(doc, reglements=[], regle=0.0, regularisation=0.0,
+                        reste=flt(sum(flt(restes.get(c)) for c in doc.get("commandes") or []), 3))
+              for cle, doc in documents.items()}
+    rang = {}
+    for l in sorted(lignes, key=lambda l: (str(l.get("date") or ""), str(l.get("piece") or ""))):
+        doc = sortie.get(l.get("cle"))
+        if not doc:
+            continue
+        nature = nature_du_reglement(l.get("mode"), l.get("compte"))
+        montant = flt(l.get("montant"), 3)
+        if nature == "dette" or abs(montant) < SEUIL_RECAP:
+            continue
+        if nature == "perte" or abs(montant) < SEUIL_MIETTE:
+            # Quelques millimes d'un ancien règlement recasés sur la facture : un arrondi, pas une ligne de paiement.
+            doc["regularisation"] = flt(doc["regularisation"] + montant, 3)
+            continue
+        libelle, compte_pour = _mode_public(l.get("mode")), montant
+        if nature == "impaye":
+            total = flt(l.get("total_piece"), 3) or montant
+            regle = impaye_regularise(l.get("piece"), l.get("compte"), total, restants, soldees)
+            compte_pour = flt(montant * regle / total, 3) if total else 0.0
+            if l.get("piece") in soldees:
+                doc["regularisation"] = flt(doc["regularisation"] + montant - compte_pour, 3)
+            libelle = LIBELLE_IMPAYE
+        cle = (l.get("cle"), l.get("piece"))
+        if cle in rang:
+            # Une même pièce revient sur plusieurs lignes de la facture (une par commande facturée) : une seule somme.
+            ligne = doc["reglements"][rang[cle]]
+            ligne["montant"], ligne["compte_pour"] = flt(ligne["montant"] + montant, 3), flt(ligne["compte_pour"] + compte_pour, 3)
+        else:
+            rang[cle] = len(doc["reglements"])
+            doc["reglements"].append({
+                "date": _date(l.get("date")), "mode": libelle, "nature": nature, "montant": montant,
+                "compte_pour": compte_pour,
+                "reference": _reference_publique(l.get("mode"), l.get("reference")),
+                # Payé sur la commande avant la facture : on le dit, la facture ne le montre pas autrement.
+                "commande": l.get("commande") if doc.get("type") == "facture" else None})
+        doc["regle"] = flt(doc["regle"] + compte_pour, 3)
+    liste = []
+    for doc in sortie.values():
+        doc.pop("commandes", None)
+        doc["reste"] = flt(max(doc["reste"], 0.0), 3)
+        doc["etat"] = "a_payer" if doc["reste"] > .001 else "reglee"
+        liste.append(doc)
+    return sorted(liste, key=lambda d: (d.get("date") or "", d.get("numero") or ""), reverse=True)
+
+
+def _reglements_par_document(client, debut, jour, restes, restants, soldees):
+    """Les factures de la période, celles (plus anciennes) qu'un paiement de la période a réglées, et les commandes
+    pas encore facturées : chacune avec ses règlements. -> (liste, tronquée ?)."""
+    parametres = {"client": client, "debut": debut, "jour": jour}
+    factures = {f["name"]: f for f in frappe.db.sql(
+        """SELECT name, custom_numero_facture, posting_date, grand_total FROM `tabSales Invoice`
+           WHERE customer = %(client)s AND docstatus = 1 AND is_return = 0 AND posting_date BETWEEN %(debut)s AND %(jour)s""",
+        parametres, as_dict=True)}
+    commandes = {c["name"]: c for c in frappe.db.sql(
+        """SELECT name, transaction_date, grand_total FROM `tabSales Order`
+           WHERE customer = %(client)s AND docstatus = 1 AND transaction_date BETWEEN %(debut)s AND %(jour)s
+             AND status != 'Closed' AND grand_total > 0""",
+        parametres, as_dict=True)}
+    # Ce que les paiements de la période ont réglé, même plus ancien (la facture de novembre payée en février).
+    vises = frappe.db.sql(
+        """SELECT DISTINCT per.reference_doctype AS doctype, per.reference_name AS nom
+           FROM `tabPayment Entry Reference` per JOIN `tabPayment Entry` pe ON pe.name = per.parent
+           WHERE pe.party_type = 'Customer' AND pe.party = %(client)s AND pe.docstatus = 1 AND pe.payment_type = 'Receive'
+             AND pe.posting_date BETWEEN %(debut)s AND %(jour)s AND per.reference_doctype IN ('Sales Invoice', 'Sales Order')""",
+        parametres, as_dict=True)
+    manquantes = sorted({v["nom"] for v in vises if v["doctype"] == "Sales Invoice"} - set(factures))
+    if manquantes:
+        for f in frappe.get_all("Sales Invoice", filters={"name": ["in", manquantes], "customer": client, "docstatus": 1},
+                                fields=["name", "custom_numero_facture", "posting_date", "grand_total"], limit_page_length=0):
+            factures[f["name"]] = f
+    manquantes = sorted({v["nom"] for v in vises if v["doctype"] == "Sales Order"} - set(commandes))
+    if manquantes:
+        for c in frappe.get_all("Sales Order", filters={"name": ["in", manquantes], "customer": client, "docstatus": 1},
+                                fields=["name", "transaction_date", "grand_total"], limit_page_length=0):
+            commandes[c["name"]] = c
+    # Une commande facturée se lit sous sa facture (la dernière qui la porte) ; sinon elle a sa propre ligne.
+    commandes_des_factures, facture_de = {}, {}
+    if factures:
+        for r in frappe.db.sql(
+            """SELECT DISTINCT sii.parent AS facture, sii.sales_order AS commande FROM `tabSales Invoice Item` sii
+               WHERE sii.parent IN %(factures)s AND IFNULL(sii.sales_order, '') != ''""",
+            {"factures": tuple(factures)}, as_dict=True):
+            commandes_des_factures.setdefault(r["facture"], []).append(r["commande"])
+    for facture in sorted(factures, key=lambda n: (str(factures[n].get("posting_date")), n)):
+        for commande in commandes_des_factures.get(facture, []):
+            facture_de[commande] = facture
+    # Facturée par une facture que la liste n'a pas (hors période) : la commande garde alors sa propre ligne.
+    documents = {}
+    for nom, f in factures.items():
+        documents[("Sales Invoice", nom)] = {
+            "type": "facture", "numero": numero_facture_public(f.get("custom_numero_facture"), f.get("posting_date")),
+            "date": _date(f.get("posting_date")), "total": flt(f.get("grand_total"), 3),
+            "commandes": [c for c, fac in facture_de.items() if fac == nom]}
+    for nom, c in commandes.items():
+        if nom not in facture_de:
+            documents[("Sales Order", nom)] = {"type": "commande", "numero": nom, "date": _date(c.get("transaction_date")),
+                                               "total": flt(c.get("grand_total"), 3), "commandes": [nom]}
+    tronque = len(documents) > DOCUMENTS_MAX
+    if tronque:
+        gardes = sorted(documents, key=lambda k: documents[k]["date"] or "", reverse=True)[:DOCUMENTS_MAX]
+        documents = {k: documents[k] for k in gardes}
+    noms = sorted({k[1] for k in documents} | set(facture_de))
+    lignes = []
+    if noms:
+        for r in frappe.db.sql(
+            """SELECT per.parent AS piece, per.reference_doctype AS doctype, per.reference_name AS nom,
+                      per.allocated_amount AS montant, pe.posting_date AS jour, pe.mode_of_payment AS mode,
+                      pe.paid_to AS compte, pe.reference_no AS reference, pe.paid_amount AS total_piece
+               FROM `tabPayment Entry Reference` per JOIN `tabPayment Entry` pe ON pe.name = per.parent
+               WHERE pe.party_type = 'Customer' AND pe.party = %(client)s AND pe.docstatus = 1 AND pe.payment_type = 'Receive'
+                 AND per.reference_doctype IN ('Sales Invoice', 'Sales Order') AND per.reference_name IN %(noms)s""",
+            {"client": client, "noms": tuple(noms)}, as_dict=True):
+            cle, commande = (r["doctype"], r["nom"]), None
+            if r["doctype"] == "Sales Order" and r["nom"] in facture_de:
+                cle, commande = ("Sales Invoice", facture_de[r["nom"]]), r["nom"]
+            lignes.append({"cle": cle, "piece": r["piece"], "date": r["jour"], "mode": r["mode"], "compte": r["compte"],
+                           "reference": r["reference"], "montant": r["montant"], "total_piece": r["total_piece"],
+                           "commande": commande})
+    return regrouper_par_document(documents, lignes, restes, restants=restants, soldees=soldees), tronque
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
@@ -638,6 +825,18 @@ def historique(token=None):
             totaux[famille] = flt(totaux[famille] + montant, 3)
         if famille == "chez_nous":
             totaux["nombre_chez_nous"] += 1
+    ventilation = _dette_lisible(client)
+    try:
+        par_document, documents_tronques = _reglements_par_document(
+            client, debut, jour, _restes_par_commande(ventilation), restants, soldees)
+    except Exception:
+        # La vue par facture est un plus : son échec ne doit jamais priver le client de ses paiements.
+        frappe.log_error(title="Fiche client : règlements par facture", message=frappe.get_traceback())
+        par_document, documents_tronques = None, False
     return {"mis_a_jour": str(instant), "devise": "TND", "depuis": str(debut), "tronque": tronque,
             "paiements": paiements, "totaux": totaux,
-            "recapitulatif": _recapitulatif(client, debut, jour, restants, soldees)}
+            # Deuxième lecture des mêmes règlements : chaque facture (ou commande) et ce qui a été posé dessus.
+            "par_document": par_document, "documents_tronques": documents_tronques,
+            # Sans dette lisible, le reste de chaque facture n'est pas affiché.
+            "restes_connus": bool(ventilation),
+            "recapitulatif": _recapitulatif(client, debut, jour, restants, soldees, ventilation)}

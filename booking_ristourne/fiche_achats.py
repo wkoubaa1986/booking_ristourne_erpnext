@@ -274,6 +274,8 @@ def _document(row, type_document, pastilles=None, livraisons=None):
         # Ristourne déduite / avoir utilisé (monnaie de la société) : 0 quand il n'y en a pas.
         "ristourne": flt(ristourne, 3) if ristourne > SEUIL_PASTILLE else 0.0,
         "avoir": flt(avoir, 3) if avoir > SEUIL_PASTILLE else 0.0,
+        # Le montant affiché est déjà net de la ristourne : on montre aussi ce qu'il aurait été sans elle.
+        "avant_ristourne": flt(flt(row["grand_total"]) + ristourne, 3) if ristourne > SEUIL_PASTILLE else None,
         # Commandes seulement : livrée ou non, et ses BL avec leur montant (None pour les autres types).
         "livraison": (livraisons or {}).get(row["name"]) if type_document == "commandes" else None,
         "reference": row["name"],

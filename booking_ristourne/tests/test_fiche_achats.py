@@ -187,7 +187,7 @@ class TestFicheAchats(TestCase):
                                        "resumes", "mensuel"})
         for row in result["documents"]:
             self.assertEqual(set(row), {"reference", "date", "libelle", "montant_ttc", "devise", "statut", "retour",
-                                        "ristourne", "avoir", "livraison"})
+                                        "ristourne", "avoir", "livraison", "avant_ristourne"})
             self.assertEqual(set(row["livraison"]), {"etat", "pourcentage", "bons", "montant_livre"})
         self.assertEqual(set(result["mensuel"]), {"annee", "devise", "mois", "total_ht", "moyenne_ht", "livraisons"})
         for resume in result["resumes"].values():
@@ -213,6 +213,9 @@ class TestFicheAchats(TestCase):
         docs = {d["reference"]: d for d in fa.historique("jeton-A")["documents"]}
         self.assertEqual((docs["SO-A"]["ristourne"], docs["SO-A"]["avoir"]), (12.5, 0.0))
         self.assertEqual((docs["SO-Z"]["ristourne"], docs["SO-Z"]["avoir"]), (0.0, 30.0))
+        # Le montant affiché est déjà net de la ristourne : le total d'avant est montré à côté (24/12/2026).
+        self.assertEqual(docs["SO-A"]["avant_ristourne"], round(docs["SO-A"]["montant_ttc"] + 12.5, 3))
+        self.assertIsNone(docs["SO-Z"]["avant_ristourne"])
         self.assertEqual((docs["SO-JAN"]["ristourne"], docs["SO-JAN"]["avoir"]), (0.0, 0.0))
 
     def test_pastilles_des_factures(self):

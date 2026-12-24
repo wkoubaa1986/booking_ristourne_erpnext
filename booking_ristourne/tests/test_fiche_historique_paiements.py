@@ -94,6 +94,10 @@ class TestHistorique(TestCase):
         self.restants, self.soldees = {"PE-SECRET-6": 700.0}, set()
         self._patch_object(fp, "_impayes", side_effect=lambda client: (self.restants, self.soldees))
         self.recap = self._patch_object(fp, "_recapitulatif", return_value={"lignes": []})
+        # La dette et la vue par facture ont leurs propres tests : ici, une dette lisible et une facture d'exemple.
+        self.dette = {"total": 0.0, "commandes": [{"commande": "SO-A", "livree": 40, "non_livree": 0, "a_rapprocher": 0}]}
+        self._patch_object(fp, "_dette_lisible", side_effect=lambda client: self.dette)
+        self.par_document = self._patch_object(fp, "_reglements_par_document", return_value=([{"type": "facture"}], False))
         self.pieces = [
             self._piece("PE-SECRET-1", "2026-12-20", "Chèque", "Chèques - A&S", 1200, "4001056", "2026-12-28"),
             self._piece("PE-SECRET-2", "2026-12-15", "Virement", ZITOUNA, 500.5, "VIR-INTERNE", None),
@@ -168,7 +172,13 @@ class TestHistorique(TestCase):
             {"type": "facture", "numero": "FAC-12-2026-02846", "date": "2026-12-14", "montant": 500.5}])
         self.assertEqual((lignes[4]["etat"], lignes[4]["reste"], lignes[4]["non_affecte"]), ("impaye", None, 0.0))
         self.assertIs(resultat["recapitulatif"], self.recap.return_value)
-        self.recap.assert_called_once_with(self.client, date(2026, 1, 1), date(2026, 12, 23), self.restants, self.soldees)
+        self.recap.assert_called_once_with(self.client, date(2026, 1, 1), date(2026, 12, 23), self.restants, self.soldees,
+                                           self.dette)
+        # La deuxième lecture : par facture, avec le reste de chaque commande lu dans la même dette.
+        self.par_document.assert_called_once_with(self.client, date(2026, 1, 1), date(2026, 12, 23), {"SO-A": 40.0},
+                                                  self.restants, self.soldees)
+        self.assertEqual((resultat["par_document"], resultat["documents_tronques"], resultat["restes_connus"]),
+                         ([{"type": "facture"}], False, True))
         self.assertEqual((lignes[2]["mode"], lignes[2]["date_etat"]), ("Traite", "2027-01-31"))
         self.assertEqual(resultat["depuis"], "2026-01-01")
         self.assertFalse(resultat["tronque"])
@@ -244,6 +254,20 @@ class TestHistorique(TestCase):
         self.cache.set_value.assert_not_called()
 
 
+    def test_la_vue_par_facture_ne_prive_jamais_des_paiements(self):
+        self.par_document.side_effect = RuntimeError("lecture impossible")
+        with patch("frappe.log_error") as log_error, patch("frappe.get_traceback", return_value="trace"):
+            resultat = fp.historique("jeton-A")
+        log_error.assert_called_once()
+        self.assertEqual((resultat["par_document"], len(resultat["paiements"])), (None, 5))
+
+    def test_sans_dette_lisible_les_restes_ne_sont_pas_annonces(self):
+        self.dette = None
+        resultat = fp.historique("jeton-A")
+        self.assertFalse(resultat["restes_connus"])
+        self.assertEqual(self.par_document.call_args.args[3], {})
+
+
 class TestReglesPures(TestCase):
     def test_numero_imprime_de_la_facture(self):
         self.assertEqual(fp.numero_facture_public("2846", "2026-12-14"), "FAC-12-2026-02846")
@@ -296,7 +320,8 @@ class TestRecapituler(TestCase):
         self.assertEqual((recap["depuis"], recap["ecart"], recap["avant"], recap["reste"]), ("2026-01-01", 400.0, 0.0, 400.0))
         commandes = recap["lignes"][0]
         self.assertEqual((commandes["libelle"], commandes["signe"], commandes["montant"]),
-                         ("Commandes validées (3)", "+", 1000.0))
+                         ("Commandes validées depuis le 01/01/2026 (3)", "+", 1000.0))
+        self.assertEqual(recap["non_affecte"], 0.0)
         self.assertEqual(commandes["details"], [{"libelle": "Livré sur la période, TTC (2 bons de livraison)",
                                                  "montant": 900.0}])
 
@@ -311,23 +336,31 @@ class TestRecapituler(TestCase):
     def test_retenues_avoirs_transporteur_et_avance_non_affectee(self):
         recap = fp.recapituler(reste=285, retenues=10, avoirs=20, transporteur=100, non_affecte=15,
                                avoir_disponible=42.5, **self.BASE)
-        self.assertEqual(self._somme(recap), ["commandes", "paiements", "retenues", "avoirs", "transporteur", "non_affecte"])
-        self.assertEqual([l["signe"] for l in recap["lignes"]], ["+", "-", "-", "-", "-", "+"])
+        # L'avance pas encore posée n'a rien réglé : elle sort des paiements, sans ligne « + » qui se lirait comme une dette.
+        self.assertEqual(self._somme(recap), ["commandes", "paiements", "retenues", "avoirs", "transporteur"])
+        self.assertEqual([l["signe"] for l in recap["lignes"]], ["+", "-", "-", "-", "-"])
+        paiements = recap["lignes"][1]
+        self.assertEqual((paiements["libelle"], paiements["montant"]), ("Paiements reçus, posés sur vos factures", 585.0))
+        self.assertEqual(paiements["details"], [
+            {"libelle": "Versé en tout", "montant": 600.0},
+            {"libelle": "dont en avance, pas encore posé sur une facture", "montant": 15.0}])
+        self.assertEqual(recap["non_affecte"], 15.0)
         self.assertEqual(recap["avoir_disponible"], 42.5)
         self.assertEqual(fp.recapituler(reste=400, avoir_disponible=-3, **self.BASE)["avoir_disponible"], 0.0)
 
     def test_dette_d_avant_la_periode_sur_sa_propre_ligne(self):
         recap = fp.recapituler(reste=900, **self.BASE)
-        self.assertEqual(self._somme(recap), ["commandes", "paiements", "ecart", "avant"])
+        # Dans l'ordre du temps : ce qui était dû au début ouvre le récapitulatif, sans sous-total négatif.
+        self.assertEqual(self._somme(recap), ["avant", "commandes", "paiements"])
         self.assertEqual((recap["ecart"], recap["avant"]), (400.0, 500.0))
-        avant = recap["lignes"][-1]
+        avant = recap["lignes"][0]
         self.assertEqual((avant["signe"], avant["montant"], avant["libelle"]),
-                         ("+", 500.0, "Reste dû sur vos commandes d’avant le 01/01/2026"))
+                         ("+", 500.0, "Vous deviez encore au 01/01/2026 (commandes d’avant)"))
 
     def test_avance_versee_avant_la_periode(self):
         recap = fp.recapituler(reste=100, **self.BASE)
-        self.assertEqual(self._somme(recap), ["commandes", "paiements", "ecart", "avance"])
-        avance = recap["lignes"][-1]
+        self.assertEqual(self._somme(recap), ["avance", "commandes", "paiements"])
+        avance = recap["lignes"][0]
         self.assertEqual((avance["signe"], avance["montant"], avance["libelle"]),
                          ("-", 300.0, "Avance déjà versée avant le 01/01/2026"))
 
@@ -339,7 +372,7 @@ class TestRecapituler(TestCase):
                 self.assertEqual((recap["lignes"][-1]["signe"], recap["lignes"][-1]["montant"]), (signe, 0.75))
                 self.assertEqual((recap["avant"], recap["ecart"]), (0.0, reste))
         # Au-delà d'un dinar, ce n'est plus un arrondi.
-        self.assertEqual(self._somme(fp.recapituler(reste=401.5, **self.BASE))[-1], "avant")
+        self.assertEqual(self._somme(fp.recapituler(reste=401.5, **self.BASE))[0], "avant")
 
     def test_perte_reconnue_dans_les_regularisations(self):
         recap = fp.recapituler(reste=350, regularisations=50, **self.BASE)
@@ -404,11 +437,12 @@ class TestRecapitulatifDuClient(TestCase):
         recap = fp._recapitulatif(self.client, date(2026, 1, 1), JOUR, {"P7": 250.0, "P8": 400.0}, {"P8"})
         montants = {l["code"]: (l["signe"], l["montant"]) for l in recap["lignes"]}
         self.assertEqual(montants, {
-            "commandes": ("+", 5000.0), "paiements": ("-", 3455.0), "retenues": ("-", 45.0), "avoirs": ("-", 100.0),
-            "transporteur": ("-", 300.0), "regularisations": ("-", 460.0), "non_affecte": ("+", 30.0),
+            "commandes": ("+", 5000.0), "paiements": ("-", 3425.0), "retenues": ("-", 45.0), "avoirs": ("-", 100.0),
+            "transporteur": ("-", 300.0), "regularisations": ("-", 460.0),
         })
         self.assertEqual(recap["lignes"][0]["details"][0]["montant"], 4500.0)
-        self.assertEqual(recap["lignes"][1]["details"][0]["montant"], 1000.0)
+        self.assertEqual([d["montant"] for d in recap["lignes"][1]["details"]], [3455.0, 30.0, 1000.0])
+        self.assertEqual(recap["non_affecte"], 30.0)
         self.assertEqual((recap["reste"], recap["avant"], recap["avoir_disponible"]), (self.dette, 0.0, 12.5))
 
     def test_sans_dette_lisible_pas_de_recapitulatif(self):
@@ -426,6 +460,11 @@ class TestCommandesARegler(TestCase):
         p = patch("frappe.get_all", side_effect=self._get_all)
         self.addCleanup(p.stop)
         self.get_all = p.start()
+        # SO-1 est sur la facture du mois : le client doit le lire, sans le nom interne de la pièce ni son total.
+        p = patch.object(fp, "_factures_des_commandes", return_value={
+            "SO-1": [{"nom": "SI-SECRET", "numero": "FAC-11-2026-00012", "date": "2026-11-30", "total": 1000.0}]})
+        self.addCleanup(p.stop)
+        self.factures = p.start()
 
     def _get_all(self, doctype, filters=None, **kwargs):
         self.assertEqual(doctype, "Sales Order")
@@ -443,12 +482,81 @@ class TestCommandesARegler(TestCase):
             {"commande": None, "livree": 9, "non_livree": 0, "a_rapprocher": 0},
         ]}
         self.assertEqual(fp._commandes_a_regler("CLIENT-A", ventilation), [
-            {"commande": "SO-1", "date": "2026-11-20", "total": 1000.0, "regle": 624.5, "reste": 375.5},
-            {"commande": "SO-2", "date": "2026-12-02", "total": 500.0, "regle": 0.0, "reste": 500.0},
-            {"commande": "SO-3", "date": "2026-12-05", "total": 100.0, "regle": 0.0, "reste": 130.0},
+            {"commande": "SO-1", "date": "2026-11-20", "total": 1000.0, "regle": 624.5, "reste": 375.5,
+             "factures": [{"numero": "FAC-11-2026-00012", "date": "2026-11-30"}]},
+            {"commande": "SO-2", "date": "2026-12-02", "total": 500.0, "regle": 0.0, "reste": 500.0, "factures": []},
+            {"commande": "SO-3", "date": "2026-12-05", "total": 100.0, "regle": 0.0, "reste": 130.0, "factures": []},
         ])
+        self.assertEqual(self.factures.call_args.args[0], "CLIENT-A")
 
     def test_rien_a_regler_aucune_lecture(self):
         self.assertEqual(fp._commandes_a_regler("CLIENT-A", {"commandes": []}), [])
         self.assertEqual(fp._commandes_a_regler("CLIENT-A", {}), [])
         self.get_all.assert_not_called()
+
+
+class TestParFacture(TestCase):
+    """La deuxième lecture des règlements : chaque facture et ce qui a été posé dessus (24/12/2026)."""
+    IMPAYE = "Chèques sans provision - A&S"
+
+    def _ligne(self, cle, piece, jour, mode, compte, montant, reference=None, total=None, commande=None):
+        return {"cle": cle, "piece": piece, "date": jour, "mode": mode, "compte": compte, "montant": montant,
+                "reference": reference, "total_piece": total or montant, "commande": commande}
+
+    def setUp(self):
+        self.documents = {
+            ("Sales Invoice", "SI-9"): {"type": "facture", "numero": "FAC-09-2026-02395", "date": "2026-09-30",
+                                        "total": 151.0, "commandes": ["SO-1", "SO-2"]},
+            ("Sales Invoice", "SI-8"): {"type": "facture", "numero": "FAC-08-2026-02161", "date": "2026-08-31",
+                                        "total": 1332.801, "commandes": ["SO-0"]},
+            ("Sales Order", "SO-7"): {"type": "commande", "numero": "SO-7", "date": "2026-04-23", "total": 30.0,
+                                      "commandes": ["SO-7"]},
+        }
+        f9, f8 = ("Sales Invoice", "SI-9"), ("Sales Invoice", "SI-8")
+        self.lignes = [
+            self._ligne(f9, "PE-3", "2026-12-01", "Traite bancaire LC", ZITOUNA, 44.983, "011730711975 - ABC / BR:77"),
+            self._ligne(f9, "PE-1", "2026-08-03", "Espèces", "Espèces - A&S", 13.317, commande="SO-1"),
+            self._ligne(f9, "PE-D1", "2026-10-08", "Dette non payée", "Dettes - A&S", 87.329),      # ce qui reste, pas un règlement
+            self._ligne(f9, "PE-M", "2025-10-06", "Chèque", ZITOUNA, 0.01, "4651617"),             # des millimes : un arrondi
+            self._ligne(f9, "PE-P", "2026-09-10", "Perte de paiement", "Perte de non paiement - A&S", 0.025),
+            self._ligne(f8, "PE-3", "2026-12-01", "Traite bancaire LC", ZITOUNA, 1000.0, "011730711975 - ABC"),
+            self._ligne(f8, "PE-3", "2026-12-01", "Traite bancaire LC", ZITOUNA, 271.5, "011730711975 - ABC"),  # 2e commande
+            self._ligne(f8, "PE-R", "2026-09-21", "Retenue a la source vente", "Avance  impôt société - A&S", 13.317),
+            self._ligne(f8, "PE-I", "2026-09-01", "Chèque", self.IMPAYE, 48.0, "9001", total=96.0),
+            self._ligne(("Sales Invoice", "SI-AUTRE"), "PE-X", "2026-09-01", "Espèces", "Espèces - A&S", 5.0),
+        ]
+
+    def test_chaque_facture_avec_ses_reglements(self):
+        docs = fp.regrouper_par_document(self.documents, self.lignes, {"SO-1": 88.294, "SO-2": 4.371},
+                                         restants={"PE-I": 24.0})
+        self.assertEqual([d["numero"] for d in docs], ["FAC-09-2026-02395", "FAC-08-2026-02161", "SO-7"])   # la plus récente d'abord
+        septembre, aout, commande = docs
+        self.assertEqual((septembre["total"], septembre["regle"], septembre["regularisation"], septembre["reste"],
+                          septembre["etat"]), (151.0, 58.3, 0.035, 92.665, "a_payer"))
+        self.assertEqual([(r["date"], r["mode"], r["montant"], r["commande"]) for r in septembre["reglements"]], [
+            ("2026-08-03", "Espèces", 13.317, "SO-1"), ("2026-12-01", "Traite", 44.983, None)])
+        self.assertEqual(septembre["reglements"][1]["reference"], "011730711975 - ABC")
+        # La même traite sur deux lignes de la facture : une seule somme ; la retenue compte comme un règlement.
+        self.assertEqual([(r["mode"], r["montant"], r["compte_pour"]) for r in aout["reglements"]], [
+            (fp.LIBELLE_IMPAYE, 48.0, 36.0), ("Retenue à la source", 13.317, 13.317), ("Traite", 1271.5, 1271.5)])
+        self.assertEqual((aout["regle"], aout["reste"], aout["etat"]), (1320.817, 0.0, "reglee"))
+        self.assertEqual((commande["reglements"], commande["regle"], commande["etat"]), ([], 0.0, "reglee"))
+
+    def test_rien_d_interne_ne_sort(self):
+        brut = json.dumps(fp.regrouper_par_document(self.documents, self.lignes, {}), ensure_ascii=False)
+        for secret in ("PE-", "SI-9", "SI-8", " - A&S", "Dettes", "Perte", "BR:", "commandes"):
+            self.assertNotIn(secret, brut)
+
+    def test_cheque_impaye_passe_en_perte(self):
+        docs = fp.regrouper_par_document(self.documents, self.lignes, {}, restants={"PE-I": 96.0}, soldees={"PE-I"})
+        aout = docs[1]
+        self.assertEqual(aout["reglements"][0]["compte_pour"], 0.0)
+        self.assertEqual(aout["regularisation"], 48.0)
+
+    def test_reste_par_commande_d_apres_la_dette(self):
+        self.assertEqual(fp._restes_par_commande({"commandes": [
+            {"commande": "SO-1", "livree": 80, "non_livree": 0, "a_rapprocher": 8.294},
+            {"commande": "SO-1", "livree": 0, "non_livree": 1, "a_rapprocher": 0},
+            {"commande": "SO-2", "livree": 0, "non_livree": 0, "a_rapprocher": 0},
+            {"commande": None, "livree": 9, "non_livree": 0, "a_rapprocher": 0}]}), {"SO-1": 89.294})
+        self.assertEqual(fp._restes_par_commande(None), {})

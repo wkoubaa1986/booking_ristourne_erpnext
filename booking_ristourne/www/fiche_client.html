@@ -323,6 +323,13 @@
     .recap-row.subtotal { border-top:1px solid #c9d8e6; margin-top:4px; }
     .recap-row.total { border-top:2px solid #33475b; margin-top:6px; padding-top:10px; font-size:16px; font-weight:700; color:#16354f; }
     .order-total td { font-weight:700; background:#f4f7fa; }
+    .payment-views { display:flex; gap:8px; margin:12px 0 10px; }
+    .payment-view { flex:1; max-width:220px; min-height:40px; padding:8px 12px; border:1px solid #acc6df; border-radius:8px; background:#fff; color:#15558b; font-weight:700; font-size:14px; cursor:pointer; }
+    .payment-view.active { background:#15558b; border-color:#15558b; color:#fff; }
+    .payment-docs.settled span { color:#22384b; }
+    .recap-note { margin:10px 0 0; padding:8px 10px; border-radius:8px; background:#e4f5ea; color:#17603a; font-size:13.5px; }
+    .purchase-before { color:#6b7c8c; font-weight:400; margin-right:6px; }
+    .purchase-after { display:block; color:#17603a; font-size:12px; margin-top:3px; }
     .rebate-amount { font-size:29px; font-weight:700; color:#16354f; margin:8px 0 12px; }
     .rebate-amount span { display:block; font-size:14px; font-weight:400; margin-bottom:5px; }
     #info-content { text-align:left; }
@@ -856,7 +863,9 @@ function accountOrdersToPay(orders, debt) {
   if (!Array.isArray(orders) || !orders.length) return '';
   const sum = key => orders.reduce((total, order) => total + (accountNumber(order[key]) || 0), 0);
   let html = '<h4 style="margin:18px 0 0">Détail par commande</h4><table class="delivery-table"><thead><tr><th scope="col">Commande</th><th scope="col">Total de la commande</th><th scope="col">Déjà réglé</th><th scope="col">Reste à payer</th></tr></thead><tbody>';
-  html += orders.map(order => `<tr><td data-label="Commande"><div><strong>${esc(order.commande)}</strong><small>du ${accountDate(order.date)}</small></div></td>` +
+  const invoiced = order => (Array.isArray(order.factures) ? order.factures : []).map(invoice =>
+    `<small>Facturée : ${esc(invoice.numero || 'facture')} du ${accountDate(invoice.date)}</small>`).join('');
+  html += orders.map(order => `<tr><td data-label="Commande"><div><strong>${esc(order.commande)}</strong><small>du ${accountDate(order.date)}</small>${invoiced(order)}</div></td>` +
     `<td data-label="Total de la commande"><div>${esc(accountMoney(order.total))}</div></td>` +
     `<td data-label="Déjà réglé"><div>${esc(accountMoney(order.regle))}</div></td>` +
     `<td data-label="Reste à payer"><div><strong>${esc(accountMoney(order.reste))}</strong></div></td></tr>`).join('');
@@ -880,7 +889,7 @@ function paymentDocuments(payment) {
   if (accountNumber(payment.reste) > 0) lines.push(`<span>→ Reste à régulariser : <b>${esc(accountMoney(payment.reste))}</b></span>`);
   return lines.length ? '<span class="payment-docs">' + lines.join('') + '</span>' : '';
 }
-/* Récapitulatif : commandes − règlements de la période, ce qui vient d'avant, et la dette d'aujourd'hui. */
+/* Récapitulatif dans l'ordre du temps : ce qui était dû au début, les commandes, les règlements, et la dette d'aujourd'hui. */
 function paymentRecap(recap) {
   if (!recap || !Array.isArray(recap.lignes) || !recap.lignes.length) return '';
   const signed = (sign, value) => {
@@ -894,6 +903,7 @@ function paymentRecap(recap) {
     (line.details || []).forEach(detail => { html += `<div class="recap-row detail"><span>${esc(detail.libelle)}</span><span>${esc(accountMoney(detail.montant))}</span></div>`; });
   });
   html += `<div class="recap-row total"><span>Reste à payer aujourd’hui</span><span>${esc(accountMoney(recap.reste))}</span></div>`;
+  if (accountNumber(recap.non_affecte) > 0) html += `<p class="recap-note">Vous avez en plus <strong>${esc(accountMoney(recap.non_affecte))}</strong> payés en avance, pas encore posés sur une facture : ils restent à votre crédit et ne sont pas déduits du reste ci-dessus.</p>`;
   if (accountNumber(recap.avoir_disponible) > 0) html += `<p class="account-notice" style="margin-bottom:0">Avoir disponible, utilisable sur une prochaine commande : <strong>${esc(accountMoney(recap.avoir_disponible))}</strong>.</p>`;
   return html + '</div>';
 }
@@ -924,13 +934,47 @@ async function loadPaymentHistory(token) {
     clearTimeout(timeout);
   }
 }
-function renderPaymentHistory(history) {
-  const payments = history.paiements, totals = history.totaux || {};
-  let html = `<p class="account-muted">Vos règlements enregistrés depuis le ${accountDate(history.depuis)}. Un chèque ou une traite encore chez nous n’est pas encore déposé à la banque.</p>`;
-  if (!payments.length) {
-    document.getElementById('compte-paiements-contenu').innerHTML = html + '<p>Aucun paiement enregistré sur cette période.</p>' + paymentRecap(history.recapitulatif);
-    return;
+/* Les mêmes règlements, lus dans l'autre sens : chaque facture (ou commande pas encore facturée) et ce qui a été posé dessus. */
+function paymentsByDocument(history) {
+  const documents = history.par_document;
+  if (!Array.isArray(documents)) return '<p class="account-muted">Le détail par facture est momentanément indisponible.</p>';
+  if (!documents.length) return '<p>Aucune facture ni commande sur cette période.</p>';
+  const known = history.restes_connus !== false;
+  let html = '<table class="delivery-table"><thead><tr><th scope="col">Facture</th><th scope="col">Total</th><th scope="col">Réglée par</th><th scope="col">Reste à payer</th></tr></thead><tbody>';
+  html += documents.map(document => {
+    const invoice = document.type === 'facture';
+    const title = invoice ? (document.numero || 'Facture') : 'Commande ' + (document.numero || '');
+    const lines = (Array.isArray(document.reglements) ? document.reglements : []).map(payment => {
+      const extra = [];
+      if (payment.reference) extra.push('N° ' + esc(payment.reference));
+      if (payment.commande) extra.push('payé sur la commande ' + esc(payment.commande));
+      const counted = accountNumber(payment.compte_pour);
+      if (payment.nature === 'impaye') extra.push(counted > 0 ? 'régularisé : ' + esc(accountMoney(counted)) : 'pas encore régularisé');
+      return `<span>${accountDate(payment.date)} · ${esc(payment.mode || 'Règlement')} : <b>${esc(accountMoney(payment.montant))}</b>${extra.length ? ' <i>(' + extra.join(' · ') + ')</i>' : ''}</span>`;
+    });
+    if (accountNumber(document.regularisation) > 0) lines.push(`<span>Arrondi : <b>${esc(accountMoney(document.regularisation))}</b></span>`);
+    const rest = accountNumber(document.reste) || 0;
+    const state = !known ? '—' : rest > 0.001
+      ? `<strong>${esc(accountMoney(rest))}</strong>`
+      : '<span class="payment-state banque">Réglée</span>';
+    return `<tr><td data-label="Facture"><div><strong>${esc(title)}</strong><small>du ${accountDate(document.date)}${invoice ? '' : ' · pas encore facturée'}</small></div></td>` +
+      `<td data-label="Total"><div>${esc(accountMoney(document.total))}</div></td>` +
+      `<td data-label="Réglée par"><div>${lines.length ? '<span class="payment-docs settled" style="margin-top:0">' + lines.join('') + '</span>' : '<span class="account-muted">Aucun règlement</span>'}</div></td>` +
+      `<td data-label="Reste à payer"><div>${state}</div></td></tr>`;
+  }).join('');
+  if (known) {
+    const total = documents.reduce((sum, document) => sum + (accountNumber(document.reste) || 0), 0);
+    html += `<tr class="order-total"><td data-label="Total"><div>Total (${documents.length} document${documents.length > 1 ? 's' : ''})</div></td><td data-label=""><div></div></td><td data-label=""><div></div></td>` +
+      `<td data-label="Reste à payer"><div>${esc(accountMoney(total))}</div></td></tr>`;
   }
+  html += '</tbody></table>';
+  if (history.documents_tronques) html += '<p class="account-muted">Seules les factures les plus récentes sont affichées.</p>';
+  return html;
+}
+function paymentsByPayment(history) {
+  const payments = history.paiements, totals = history.totaux || {};
+  if (!payments.length) return '<p>Aucun paiement enregistré sur cette période.</p>';
+  let html = '';
   if (accountNumber(totals.chez_nous) > 0) {
     const count = Number(totals.nombre_chez_nous) || 0;
     html += `<p class="account-notice">Encore chez nous, pas encore déposé à la banque : <strong>${esc(accountMoney(totals.chez_nous))}</strong>${count ? ` (${count} chèque${count > 1 ? 's' : ''} ou traite${count > 1 ? 's' : ''})` : ''}.</p>`;
@@ -948,9 +992,30 @@ function renderPaymentHistory(history) {
       `<td data-label="Où en est-il ?"><div><span class="payment-state${family}">${esc(payment.libelle_etat || 'Enregistré')}${stateDate}</span></div></td></tr>`;
   }).join('') + '</tbody></table>';
   if (history.tronque) html += '<p class="account-muted">Seuls les paiements les plus récents sont affichés ; le récapitulatif porte sur toute la période.</p>';
+  return html;
+}
+/* Deux lectures des mêmes règlements : par paiement (à quoi il a servi) ou par facture (ce qui l'a réglée). */
+let PAYMENT_VIEW = 'paiements';
+function renderPaymentHistory(history) {
+  const box = document.getElementById('compte-paiements-contenu');
+  const views = [['paiements', 'Par paiement'], ['factures', 'Par facture']];
+  let html = `<p class="account-muted">Vos règlements enregistrés depuis le ${accountDate(history.depuis)}. Un chèque ou une traite encore chez nous n’est pas encore déposé à la banque.</p>`;
+  html += '<div class="payment-views">' + views.map(([code, label]) =>
+    `<button type="button" class="payment-view${code === PAYMENT_VIEW ? ' active' : ''}" data-payment-view="${code}" aria-pressed="${code === PAYMENT_VIEW}">${label}</button>`).join('') + '</div>';
+  html += `<div data-payment-pane="paiements"${PAYMENT_VIEW === 'paiements' ? '' : ' hidden'}>${paymentsByPayment(history)}</div>`;
+  html += `<div data-payment-pane="factures"${PAYMENT_VIEW === 'factures' ? '' : ' hidden'}>${paymentsByDocument(history)}</div>`;
   html += paymentRecap(history.recapitulatif);
   html += `<p class="account-muted">Mis à jour le ${accountDate(history.mis_a_jour, true)}</p>`;
-  document.getElementById('compte-paiements-contenu').innerHTML = html;
+  box.innerHTML = html;
+  box.querySelectorAll('[data-payment-view]').forEach(button => button.addEventListener('click', () => {
+    PAYMENT_VIEW = button.dataset.paymentView;
+    box.querySelectorAll('[data-payment-view]').forEach(other => {
+      const active = other.dataset.paymentView === PAYMENT_VIEW;
+      other.classList.toggle('active', active);
+      other.setAttribute('aria-pressed', String(active));
+    });
+    box.querySelectorAll('[data-payment-pane]').forEach(pane => { pane.hidden = pane.dataset.paymentPane !== PAYMENT_VIEW; });
+  }));
 }
 /* Accueil : « Bonjour » le jour, « Bonsoir » à partir de 18 h (heure du téléphone du client). */
 function setGreeting(name) {
@@ -1152,6 +1217,13 @@ function deliveryFlag(doc) {
   if (l.bons.length > BL_SHOWN) pills.push(`<span class="purchase-pill">+ ${l.bons.length - BL_SHOWN} BL · <span class="nowrap">${esc(purchaseMoney(l.montant_livre, doc.devise))}</span> au total</span>`);
   return `<span class="purchase-flag delivery ${esc(l.etat)}">${label} ${pills.join(' ')}</span>`;
 }
+/* Montant d'un achat : avec une ristourne, l'ancien total barré puis le total après ristourne. */
+function purchaseAmount(doc) {
+  const total = esc(purchaseMoney(doc.montant_ttc, doc.devise));
+  const before = accountNumber(doc.avant_ristourne);
+  if (!(accountNumber(doc.ristourne) > 0) || before === null || !(before > accountNumber(doc.montant_ttc))) return total;
+  return `<s class="purchase-before">${esc(purchaseMoney(before, doc.devise))}</s><strong>${total}</strong><span class="purchase-after">après ristourne</span>`;
+}
 function purchaseFlags(doc) {
   const flags = [];
   const delivery = deliveryFlag(doc);
@@ -1272,7 +1344,7 @@ function renderPurchaseHistory(history) {
       : '<p class="account-muted">Aucun document sur cette page. Actualisez l’historique pour revenir à la première page.</p>';
   } else {
     document.getElementById('achats-documents').innerHTML = '<table class="delivery-table"><thead><tr><th scope="col">Date</th><th scope="col">Référence</th><th scope="col">Montant TTC</th><th scope="col">Statut</th></tr></thead><tbody>' + documents.map(document =>
-      `<tr><td data-label="Date"><div>${accountDate(document.date)}</div></td><td data-label="Référence"><div><strong>${esc(document.reference || 'À confirmer')}</strong>${document.libelle ? `<small class="${document.retour ? 'purchase-return' : ''}">${esc(document.libelle)}</small>` : ''}${purchaseFlags(document)}</div></td><td data-label="Montant TTC"><div>${esc(purchaseMoney(document.montant_ttc, document.devise))}</div></td><td data-label="Statut"><div>${esc(document.statut || 'À confirmer')}</div></td></tr>`
+      `<tr><td data-label="Date"><div>${accountDate(document.date)}</div></td><td data-label="Référence"><div><strong>${esc(document.reference || 'À confirmer')}</strong>${document.libelle ? `<small class="${document.retour ? 'purchase-return' : ''}">${esc(document.libelle)}</small>` : ''}${purchaseFlags(document)}</div></td><td data-label="Montant TTC"><div>${purchaseAmount(document)}</div></td><td data-label="Statut"><div>${esc(document.statut || 'À confirmer')}</div></td></tr>`
     ).join('') + '</tbody></table>';
   }
   const pagination = history.pagination;
