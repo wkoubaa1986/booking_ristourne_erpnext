@@ -542,6 +542,18 @@ class TestParFacture(TestCase):
         self.assertEqual((aout["regle"], aout["reste"], aout["etat"]), (1320.817, 0.0, "reglee"))
         self.assertEqual((commande["reglements"], commande["regle"], commande["etat"]), ([], 0.0, "reglee"))
 
+    def test_montant_entier_du_cheque_ou_de_la_traite(self):
+        # Une traite de 1 319,483 répartie sur deux factures : chaque part rappelle le montant entier de la traite.
+        for ligne in self.lignes:
+            if ligne["piece"] == "PE-3":
+                ligne["total_piece"] = 1319.483
+        septembre, aout, _commande = fp.regrouper_par_document(self.documents, self.lignes, {})
+        self.assertEqual([(r["mode"], r["montant"], r["total_piece"]) for r in septembre["reglements"]], [
+            ("Espèces", 13.317, 13.317), ("Traite", 44.983, 1319.483)])
+        traite = aout["reglements"][-1]
+        self.assertEqual((traite["montant"], traite["total_piece"]), (1271.5, 1319.483))   # deux lignes, un seul total
+        self.assertEqual(aout["reglements"][0]["total_piece"], 96.0)                        # le chèque retourné, entier
+
     def test_rien_d_interne_ne_sort(self):
         brut = json.dumps(fp.regrouper_par_document(self.documents, self.lignes, {}), ensure_ascii=False)
         for secret in ("PE-", "SI-9", "SI-8", " - A&S", "Dettes", "Perte", "BR:", "commandes"):

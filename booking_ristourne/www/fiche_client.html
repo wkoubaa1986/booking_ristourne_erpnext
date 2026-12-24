@@ -947,6 +947,13 @@ function paymentsByDocument(history) {
     const lines = (Array.isArray(document.reglements) ? document.reglements : []).map(payment => {
       const extra = [];
       if (payment.reference) extra.push('N° ' + esc(payment.reference));
+      // Le chèque ou la traite entière, quand elle règle aussi d’autres factures.
+      const whole = accountNumber(payment.total_piece) || 0, part = accountNumber(payment.montant) || 0;
+      if (whole > part + 0.0005 && (payment.nature === 'paiement' || payment.nature === 'impaye')) {
+        const mode = String(payment.mode || '');
+        const piece = /traite/i.test(mode) ? 'traite de ' : /ch[eè]que/i.test(mode) ? 'chèque de ' : 'sur un paiement de ';
+        extra.push(piece + '<b>' + esc(accountMoney(whole)) + '</b>');
+      }
       if (payment.commande) extra.push('payé sur la commande ' + esc(payment.commande));
       const counted = accountNumber(payment.compte_pour);
       if (payment.nature === 'impaye') extra.push(counted > 0 ? 'régularisé : ' + esc(accountMoney(counted)) : 'pas encore régularisé');

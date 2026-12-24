@@ -678,6 +678,9 @@ def regrouper_par_document(documents, lignes, restes, *, restants=None, soldees=
                 "date": _date(l.get("date")), "mode": libelle, "nature": nature, "montant": montant,
                 "compte_pour": compte_pour,
                 "reference": _reference_publique(l.get("mode"), l.get("reference")),
+                # Un chèque ou une traite règle souvent plusieurs factures : son montant entier, à côté de la part
+                # posée ici (demande de Wassim, 24/12/2026). La page ne le montre que s'il diffère de la part.
+                "total_piece": flt(l.get("total_piece"), 3) or None,
                 # Payé sur la commande avant la facture : on le dit, la facture ne le montre pas autrement.
                 "commande": l.get("commande") if doc.get("type") == "facture" else None})
         doc["regle"] = flt(doc["regle"] + compte_pour, 3)
