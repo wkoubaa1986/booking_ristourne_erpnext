@@ -267,6 +267,10 @@
     .account-status.neutral { background:#edf0f3; color:#435361; }
     .account-notice { margin:12px 0 0; padding:10px 12px; border-left:3px solid #e1a735; background:#fff8e9; line-height:1.5; font-size:14px; }
     .account-error { color:#8f2d22; line-height:1.5; }
+    /* Aperçu ouvert par un employé depuis le bureau (apercu_fiche.py) : jamais affiché au client. */
+    .apercu-employe { position:sticky; top:0; z-index:50; margin:0; padding:10px 14px; background:#fff4d6;
+      border-bottom:2px solid #e0a800; color:#5c4400; font-size:14px; line-height:1.45; text-align:center; }
+    .apercu-employe strong { color:#3d2d00; }
     .account-updated { margin-top:12px; font-size:12px; color:#536575; }
     .credit-meter { height:7px; background:#dce7f1; border-radius:8px; overflow:hidden; margin:12px 0 6px; }
     .credit-meter span { display:block; height:100%; background:#2178bb; }
@@ -416,6 +420,7 @@
 </head>
 <body>
 
+<div id="apercu-employe" class="apercu-employe" role="status" hidden></div>
 <div class="container">
 <header class="header-top">
   <img src="/files/Logo-AquaWorld-2.png" alt="AquaWorld Banner" class="banner">
@@ -582,7 +587,7 @@
 
 <script>
 /* ---------- INIT / AUTH ---------- */
-const CLIENT_SESSION = { token:null, expired:false, accountRequest:0, infoRequest:0, paymentsRequest:0, paymentsLoaded:false };
+const CLIENT_SESSION = { token:null, expired:false, apercu:false, accountRequest:0, infoRequest:0, paymentsRequest:0, paymentsLoaded:false };
 
 function expireClientSession() {
   if (CLIENT_SESSION.expired) return;
@@ -592,8 +597,24 @@ function expireClientSession() {
   CLIENT_SESSION.paymentsRequest++;
   PURCHASES.request++;
   PROJECTS.request++;
+  if (CLIENT_SESSION.apercu) {
+    // Un employé regardait la fiche depuis le bureau : pas de renvoi vers la connexion des clients.
+    document.getElementById('apercu-employe').hidden = true;
+    document.querySelector('.container').innerHTML = '<p>Aperçu terminé. Rouvrez-le depuis la fiche du client, dans ERPNext.</p>';
+    return;
+  }
   document.querySelector('.container').innerHTML = '<p>Votre session a expiré. <a href="/client_login">Veuillez vous reconnecter.</a></p>';
   window.location.replace('/client_login');
+}
+/* Bandeau de l’aperçu employé : qui est regardé, et si le client lui-même peut ouvrir sa fiche. */
+function showStaffPreview(customer, preview) {
+  const banner = document.getElementById('apercu-employe');
+  banner.innerHTML = '👁 <strong>Aperçu employé</strong> — vous voyez la fiche de <strong>' + esc(customer) +
+    '</strong> comme le client la voit. Cette visite n’est pas comptée dans son activité.' +
+    (preview && preview.acces_client === false
+      ? '<br>⚠️ Ce client n’a pas accès à sa fiche pour le moment (case « Autoriser l’accès à la fiche client » décochée).'
+      : '');
+  banner.hidden = false;
 }
 function sessionIsCurrent(token) {
   return !CLIENT_SESSION.expired && CLIENT_SESSION.token === token;
@@ -607,6 +628,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initAccountTabs();
   const token = new URLSearchParams(window.location.search).get('token');
   CLIENT_SESSION.token = token;
+  CLIENT_SESSION.apercu = !!token && token.startsWith('apercu.');
   if (!token) { expireClientSession(); return; }
   document.getElementById('compte-actualiser').addEventListener('click', () => refreshAccount(token));
   document.getElementById('compte-paiements').addEventListener('toggle', event => {
@@ -618,6 +640,7 @@ document.addEventListener('DOMContentLoaded', () => {
     .then(data => {
       if (!data.message || data.message.status !== 'valid') { expireClientSession(); return; }
       const customer = data.message.customer_name;
+      if (data.message.apercu) showStaffPreview(customer, data.message.apercu);
       setGreeting(customer);
       refreshAccount(token);
       // Trace de connexion conservée comme sur la fiche existante.

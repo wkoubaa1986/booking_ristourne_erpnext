@@ -122,6 +122,11 @@ COLONNE_ATTRIBUTS = ("(SELECT GROUP_CONCAT(a.attribute_value SEPARATOR ' ') FROM
 
 def _client_du_token(token: str | None) -> str:
     """Client associé au jeton de la fiche, sinon AuthenticationError."""
+    from booking_ristourne import apercu_fiche
+
+    if apercu_fiche.est_un_apercu(token):
+        # Un employé regarde la fiche depuis le bureau (apercu_fiche.py) : autre clé, autre contrôle, aucune trace.
+        return apercu_fiche.client_de_l_apercu(token)
     customer = frappe.cache().get_value(f"session_token_{token}") if token else None
     if not customer:
         frappe.throw(_("Session expirée. Veuillez vous reconnecter."), frappe.AuthenticationError)

@@ -691,7 +691,13 @@ def check_token_validity(token):
         customer = _client_de_la_fiche(token)
     except (frappe.AuthenticationError, frappe.PermissionError):
         return {"status": "expired"}
-    return {"status": "valid", "customer_name": customer}
+    reponse = {"status": "valid", "customer_name": customer}
+    from booking_ristourne import apercu_fiche
+
+    if apercu_fiche.en_cours():
+        # Aperçu d'un employé : la page l'annonce, et dit si le client lui-même a accès à sa fiche.
+        reponse["apercu"] = {"acces_client": _is_fiche_client_allowed(customer)}
+    return reponse
 
 
 

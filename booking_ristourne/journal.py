@@ -46,6 +46,10 @@ def tracer(customer: str | None, action: str, detail: str | None = None) -> str 
     """Enregistre une action du client. -> nom de la ligne, ou None si rien n'a pu être écrit."""
     if not customer or action not in ACTIONS:
         return None
+    from booking_ristourne import apercu_fiche
+
+    if apercu_fiche.en_cours():
+        return None  # un employé regarde la fiche depuis le bureau : ce n'est pas une action du client
     try:
         valeurs = {"doctype": DOCTYPE, "client": customer, "logging_time": now()}
         if frappe.get_meta(DOCTYPE).has_field("action"):

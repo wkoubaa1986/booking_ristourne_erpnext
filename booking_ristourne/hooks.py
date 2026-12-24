@@ -51,7 +51,8 @@ doctype_js = {
     # Deux fichiers : le bandeau de la ristourne, puis la cagnotte « Projets » (apporteur, bandeau, relevé).
     "Sales Order": ["public/js/sales_order_ristourne_bandeau.js", "public/js/sales_order_projets.js"],
     # Bouton « Cagnotte Projets » sur la fiche d'un client pro (le même relevé que depuis la commande).
-    "Customer": "public/js/customer_projets.js",
+    # + « Voir comme le client » : l'aperçu de /fiche_client pour tout employé, sans code SMS (apercu_fiche.py).
+    "Customer": ["public/js/customer_projets.js", "public/js/customer_apercu_fiche.js"],
 }
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
